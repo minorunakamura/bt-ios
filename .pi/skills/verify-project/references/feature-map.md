@@ -174,3 +174,32 @@ for page in translated hidden shown off; do echo "== $page"; cat "$RUN/changes-$
 - `changes-translated`: 上の 6 段落がこの順に並び、どれも `［訳］` が 1 つ付く。Two と Six は無い。
 - `changes-hidden`: One だけが消える。`changes-shown`: `changes-translated` と同じで、One の `［訳］` は 1 つのまま。戻したあとも `完了` で、ログに One の 2 回目の `start` が無い。
 - `changes-off`: 6 段落が英語に戻る（One も）。Three は書き換えたあとの文、足した段落も残る。
+
+訳に反応して書き換えるページ。試験用のページ（[reactions.html](../scripts/reactions.html)）は、訳が入るたびにリンクへ注記を足す。翻訳して 10 秒待ち、オフにし、同じことをもう一度行う:
+
+```sh
+/usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory .pi/skills/verify-project/scripts > "$BUILD/server.log" 2>&1 & SERVER=$!
+xcrun simctl launch --terminate-running-process "$UDID" $APP -engine fake -fakeDelay 5
+$DRIVE "$UDID" "$BUILD/drive" "open http://127.0.0.1:8765/reactions.html" "sleep 3" "page $PWD/$RUN/reactions-original-$OS.txt"
+for round in first again; do
+    START=$(date '+%Y-%m-%d %H:%M:%S')
+    $DRIVE "$UDID" "$BUILD/drive" translate "wait 完了 30" "sleep 2" "page $PWD/$RUN/reactions-$round-$OS.txt" \
+        "sleep 10" state "page $PWD/$RUN/reactions-$round-later-$OS.txt" \
+        translate "wait オフ 10" "sleep 2" "page $PWD/$RUN/reactions-$round-off-$OS.txt" | tee -a "$RUN/drive-$OS.txt"
+    xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+        --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/reactions-$round-$OS.log"
+    echo "== $round"
+    for name in Plain Marked Inside After; do echo "$name $(grep '\] start ' "$RUN/reactions-$round-$OS.log" | grep -c "$name has")"; done
+    for event in start finish cancel; do echo "$event $(grep -c "\] $event " "$RUN/reactions-$round-$OS.log")"; done
+    cmp "$RUN/reactions-$round-$OS.txt" "$RUN/reactions-$round-later-$OS.txt" && echo 増えていない
+done
+kill "$SERVER"
+for page in original first first-off again again-off; do echo "== $page"; cat "$RUN/reactions-$page-$OS.txt"; echo; done
+```
+
+期待:
+
+- `first` も `again` も、`start` は Plain と Marked が 1 回、Inside と After が 3 回。合計は `start` と `finish` が 8 で、`cancel` は 0（ログはオフにするまでの全部なので、完了のあとの 10 秒も含む）。
+- 10 秒後も `完了 enabled` で、`増えていない` が出る。
+- `reactions-first` と `reactions-again`: 4 段落とも `［訳］` で始まる。Inside と After は注記が増えている。
+- `reactions-first-off` と `reactions-again-off`: Plain と Marked が `reactions-original` と同じ文に戻る。Inside と After には、ページが足した注記が残る。Inside は、ページが訳文の中を書き換えたので `［訳］` も残る。

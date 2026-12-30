@@ -155,6 +155,66 @@ final class TranslationTests: XCTestCase {
             try text(), "Firsttext.Tabtext.Kepttext.Moretext.Addedtext.Freshtext.Filledtext.Innertext.Newtext.Lasttext.")
     }
 
+    func testStopsTranslatingParagraphsThatReactToTheirTranslation() throws {
+        // The page adds a note to every link it has not seen, and a translated link is a new one. Only in "Marked" does
+        // the note leave a mark on the link itself.
+        let page = try serve("""
+            <p>Plain text.</p><p id="marked">Marked <a href="#m">link</a> text.</p>
+            <p id="inside">Inside <a href="#i">link</a> text.</p><p id="after">After <a href="#a">link</a> text.</p>
+            <script>
+            const seen = new WeakSet()
+            function annotate() {
+              for (const link of document.querySelectorAll("#marked a:not([data-seen])")) {
+                link.dataset.seen = ""
+                link.append(" (note)")
+              }
+              for (const link of document.querySelectorAll("#inside a, #after a")) {
+                if (seen.has(link)) continue
+                seen.add(link)
+                if (link.closest("#inside")) link.append(" (note)")
+                else link.insertAdjacentHTML("afterend", "<small> (note)</small>")
+              }
+            }
+            annotate()
+            new MutationObserver(annotate).observe(document.body, { childList: true, subtree: true })
+            </script>
+            """)
+        launch(fakeDelay: 5)
+        open(page, showing: "Plain text.")
+        button.tap()
+        waitForButton("完了", timeout: 30)
+        // Between a translation and the reaction to it, the button can show "完了" for a moment.
+        Thread.sleep(forTimeInterval: 2)
+        let translated = try text()
+        for paragraph in ["Plaintext.", "Markedlink(note)text.", "Inside", "After"] {
+            XCTAssertTrue(translated.contains("［訳］\(paragraph)"), translated)
+        }
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(try text(), translated)
+        XCTAssertEqual(button.value as? String, "完了")
+    }
+
+    func testFollowsAParagraphThatChangesAgainAndAgain() throws {
+        let page = try serve("""
+            <button onclick="edit()">Edit</button><p>Text 0.</p>
+            <script>
+            let number = 0
+            const edit = () => { document.querySelector("p").textContent = `Text ${++number}.` }
+            </script>
+            """)
+        launch(fakeDelay: 0)
+        open(page, showing: "Text 0.")
+        button.tap()
+        XCTAssertTrue(app.webViews.staticTexts["［訳］Text 0."].waitForExistence(timeout: 10))
+        for number in 1...4 {
+            // A change within 1 second of the translation would count as a reaction to it.
+            Thread.sleep(forTimeInterval: 1.5)
+            app.webViews.buttons["Edit"].tap()
+            XCTAssertTrue(app.webViews.staticTexts["［訳］Text \(number)."].waitForExistence(timeout: 10))
+        }
+        waitForButton("完了", timeout: 10)
+    }
+
     // The page's text, without the list's bullets and the labels of its buttons.
     private func text() throws -> String {
         ["•", "Change", "Hide", "Show", "Edit"].reduce(try pageContent().text) { $0.replacing($1, with: "") }
