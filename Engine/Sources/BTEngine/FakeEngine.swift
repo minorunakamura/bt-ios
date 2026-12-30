@@ -30,7 +30,7 @@ public actor FakeEngine: TranslationEngine {
     private let recorded: [String: String]
     private let characterDelay: Duration
     private var faults: [Fault]
-    // Shows from outside the app that generating started and stopped (README).
+    // Shows from outside the app what the engine does (README).
     private let log = Logger(subsystem: "io.github.minorunakamura.bt", category: "FakeEngine")
 
     // recorded: source as sent -> translation as the model wrote it. characterDelay: the time each character takes.
@@ -51,7 +51,10 @@ public actor FakeEngine: TranslationEngine {
     ) async throws -> Completion {
         try Task.checkCancellation()
         let source = try sentSource(prompt)
-        if hit(.computation, source) { throw EngineError(description: "llama_process failed (fake)") }
+        if hit(.computation, source) {
+            log.notice("fail \(source.prefix(40), privacy: .public)")
+            throw EngineError(description: "llama_process failed (fake)")
+        }
         var answer = recorded[source] ?? Self.marker + source
         // Text is escaped in what is sent, so "<" only starts a tag.
         if source.contains("<"), hit(.tagMismatch, source) {

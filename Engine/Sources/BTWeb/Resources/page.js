@@ -1,6 +1,6 @@
 // Page script, in the app's own content world and the main frame only: reports the paragraphs as trees of inline nodes,
-// where they are and how the page changes them, shows the translation so far, puts translated trees in their place and
-// puts the original back. All text work (tags, prompt, retries) is native.
+// where they are and how the page changes them, shows the translation so far, puts translated trees in their place, marks
+// those that failed and puts the original back. All text work (tags, prompt, retries) is native.
 globalThis.btPage = (() => {
   // A block of a Draft.js editor (a read-only one shows an article, e.g. on X).
   const DRAFT_BLOCK = ".public-DraftStyleDefault-block";
@@ -126,6 +126,21 @@ globalThis.btPage = (() => {
   // Elements whose preview the page changed, or that got no translation after it: no preview until translation is off,
   // or a page that reacts to previews would be translated forever.
   let unpreviewed = new WeakSet();
+  // The mark of a paragraph that failed: an attribute and a style, because a node in the paragraph would be a change of
+  // it. Not a style element: a page's Content-Security-Policy can forbid those. all: the page may style its own ::after.
+  const FAILED = "data-bt-failed";
+  const failedStyle = new CSSStyleSheet();
+  failedStyle.replaceSync(`[${FAILED}]::after {
+    all: initial !important;
+    content: "⚠\\FE0E  翻訳できませんでした" !important;
+    display: inline-block !important;
+    margin-inline-start: 6px !important;
+    padding: 0 6px !important;
+    border-radius: 4px !important;
+    background: #b3261e !important;
+    color: #fff !important;
+    font: 12px/1.6 system-ui !important;
+  }`);
   let lastId = 0;
   let lastReport;
 
@@ -203,12 +218,15 @@ globalThis.btPage = (() => {
     }
     if (!isParagraph(el)) return;
     const byId = [];
+    // A page that makes its elements anew from their HTML copies the mark.
+    el.removeAttribute(FAILED);
     paragraphs.set(el, { id: ++lastId, el, source: textOf(el), nodes: toInline(el, byId), byId });
     for (const o of viewObservers) o.observe(el);
   }
 
   function forget(p) {
     dropPreview(p);
+    p.el.removeAttribute(FAILED);
     paragraphs.delete(p.el);
     for (const o of viewObservers) o.unobserve(p.el);
   }
@@ -309,9 +327,17 @@ globalThis.btPage = (() => {
 
   // Ends a preview that no translation replaces.
   function dropPreview(p) {
-    if (!p?.preview) return;
+    if (!p.preview) return;
     unpreviewed.add(p.el);
     endPreview(p);
+  }
+
+  function fail(ofRun, id) {
+    const p = find(ofRun, id);
+    if (!p) return;
+    dropPreview(p);
+    p.el.setAttribute(FAILED, "");
+    if (!document.adoptedStyleSheets.includes(failedStyle)) document.adoptedStyleSheets.push(failedStyle);
   }
 
   function apply(ofRun, id, nodes) {
@@ -352,8 +378,11 @@ globalThis.btPage = (() => {
     for (const o of [mutations, ...viewObservers]) o.disconnect();
     for (const p of paragraphs.values()) {
       dropPreview(p);
+      p.el.removeAttribute(FAILED);
       if (p.original) restore(p);
     }
+    const sheet = document.adoptedStyleSheets.indexOf(failedStyle);
+    if (sheet >= 0) document.adoptedStyleSheets.splice(sheet, 1);
     run = undefined;
     paragraphs.clear();
     reactions = new WeakMap();
@@ -367,5 +396,5 @@ globalThis.btPage = (() => {
     if (event.isTrusted) stop(run);
   });
 
-  return { start, preview, fail: (ofRun, id) => dropPreview(find(ofRun, id)), apply, stop };
+  return { start, preview, fail, apply, stop };
 })();
