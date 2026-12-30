@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import WebKit
 
-// One web page and its translation: runs the page script, and has the engine translate the paragraphs it lists.
+// One web page and its translation: runs the page script, and has the engine translate the paragraphs it reports.
 @MainActor
 @Observable
 public final class PageTranslator {
@@ -21,14 +21,19 @@ public final class PageTranslator {
     // Counts the times translation was turned on or off: an answer for an older number is late and is dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var order: TranslationOrder?
-    @ObservationIgnored private var tasks: [Task<Void, Never>] = []
+    @ObservationIgnored private var engine: (any TranslationEngine)?
+    // The paragraphs being translated, by id.
+    @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
 
     public init() {
         let configuration = WebPage.Configuration()
         let script = try! String(contentsOf: Bundle.module.url(forResource: "page", withExtension: "js")!, encoding: .utf8)
         configuration.userContentController.addUserScript(
             WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Self.world))
+        let receiver = ReportReceiver()
+        configuration.userContentController.add(receiver, contentWorld: Self.world, name: "bt")
         page = WebPage(configuration: configuration)
+        receiver.translator = self
         Task { [weak self, page] in
             while true {
                 do {
@@ -50,15 +55,25 @@ public final class PageTranslator {
     public func turnOn(with engine: any TranslationEngine) {
         reset()
         state = .translating
-        tasks.append(Task { [run] in
-            let list = try? await page.callJavaScript(
-                "return await btPage.start(run)", arguments: ["run": run], contentWorld: Self.world) as? String
-            guard run == self.run else { return }
-            guard let list, let paragraphs = try? JSONDecoder().decode(TranslationOrder.Page.self, from: Data(list.utf8))
-            else { return reset() }
-            order = TranslationOrder(paragraphs)
-            startNext(engine)
-        })
+        self.engine = engine
+        Task { [run] in
+            do {
+                try await page.callJavaScript("await btPage.start(run)", arguments: ["run": run], contentWorld: Self.world)
+            } catch {
+                if run == self.run { reset() }
+            }
+        }
+    }
+
+    // The page script reports the page when translation starts and whenever the page changes or scrolls.
+    fileprivate func receive(_ message: Any) {
+        guard let message = message as? [String: Any], message["run"] as? Int == run else { return }
+        guard let json = message["page"] as? String,
+            let page = try? JSONDecoder().decode(TranslationOrder.Page.self, from: Data(json.utf8))
+        else { return turnOff() }
+        for id in order?.update(page) ?? [] { tasks.removeValue(forKey: id)?.cancel() }
+        order = order ?? TranslationOrder(page)
+        startNext()
     }
 
     // Puts the original page back.
@@ -71,29 +86,40 @@ public final class PageTranslator {
     // Stops generating.
     private func reset() {
         run += 1
-        order?.cancel()
-        for task in tasks { task.cancel() }
-        tasks = []
+        order = nil
+        for task in tasks.values { task.cancel() }
+        tasks = [:]
         state = .off
     }
 
-    private func startNext(_ engine: any TranslationEngine) {
+    private func startNext() {
+        guard let engine else { return }
         for paragraph in order?.next() ?? [] {
-            tasks.append(Task { [run] in
+            tasks[paragraph.id] = Task { [run] in
                 // A paragraph that fails stays in its original text.
                 let translation = try? await engine.translate(paragraph.nodes, context: paragraph.context)
-                guard run == self.run else { return }
+                guard run == self.run, !Task.isCancelled else { return }
                 if let translation, let nodes = try? JSONEncoder().encode(translation.nodes) {
                     _ = try? await page.callJavaScript(
                         "btPage.apply(run, id, nodes)",
                         arguments: ["run": run, "id": paragraph.id, "nodes": String(decoding: nodes, as: UTF8.self)],
                         contentWorld: Self.world)
-                    guard run == self.run else { return }
+                    guard run == self.run, !Task.isCancelled else { return }
                 }
+                tasks[paragraph.id] = nil
                 order?.finish(paragraph.id)
-                startNext(engine)
-            })
+                startNext()
+            }
         }
-        if order?.isDone == true { state = .done }
+        state = order?.isDone == true ? .done : .translating
+    }
+}
+
+// The web view's configuration keeps its message handlers alive, so this one holds the translator weakly.
+private final class ReportReceiver: NSObject, WKScriptMessageHandler {
+    weak var translator: PageTranslator?
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        translator?.receive(message.body)
     }
 }
