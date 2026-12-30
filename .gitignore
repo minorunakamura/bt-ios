@@ -7,3 +7,4 @@ xcuserdata/
 .llama.cpp/
 Engine/llama.xcframework/
 /docs/agents
+/.pi/verification-evidence/

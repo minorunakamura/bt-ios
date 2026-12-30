@@ -79,7 +79,7 @@ private func unescapeText(_ s: some StringProtocol) -> String {
         .replacingOccurrences(of: "&amp;", with: "&")
 }
 
-private func collapseSpaces(_ s: String) -> String {
+func collapseSpaces(_ s: String) -> String {
     s.split(whereSeparator: \.isWhitespace).joined(separator: " ")
 }
 
