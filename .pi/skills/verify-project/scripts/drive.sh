@@ -7,8 +7,11 @@
 #   wait <value> <s>     wait until the button's value is オフ, 翻訳中 or 完了; fails after <s> seconds
 #   open <text>          type into the address field and press return
 #   address              print what the address field shows
+#   scroll               swipe up once in the web view
+#   tap <label>          tap a button of the page
 #   sleep <s>
 #   page <file>          write the web view's texts and links as VoiceOver sees them, one per line
+#   view <file>          the same, only for what is on the screen; prints the time
 set -eu
 udid=$1 build=$2
 shift 2

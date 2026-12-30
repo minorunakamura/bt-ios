@@ -1,0 +1,23 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Changing page</title></head><body>
+<!-- Fits in one screen: without a change, its paragraphs are translated from top to bottom. -->
+<button onclick="change()">Change</button> <button onclick="hide()">Hide</button> <button onclick="show()">Show</button>
+<div><p id="one">One is taken out and put back by the page later on.</p></div>
+<p id="two">Two is removed while it is being translated.</p>
+<p id="three">Three is rewritten while it is being translated.</p>
+<p id="four">Four never changes, and neither does its place.</p>
+<p>Five waits for its turn when the page changes.</p>
+<p id="six">Six is removed while it waits for its turn.</p>
+<p>Seven is the last paragraph of the page.</p>
+<script>
+const $ = (id) => document.getElementById(id)
+const one = $("one")
+function change() {
+  $("two").remove()
+  $("three").firstChild.data = "Rewritten three has a new text."
+  $("four").insertAdjacentHTML("afterend", "<p>Added after four by the page.</p>")
+  $("six").remove()
+}
+const hide = () => one.remove()
+const show = () => document.querySelector("div").append(one)
+</script></body></html>

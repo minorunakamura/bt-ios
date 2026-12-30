@@ -1,10 +1,10 @@
 # Feature Map
 
-対象: 偽のエンジンでのページ翻訳（iOS 26 と 27 の Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
+対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従（iOS 26 と 27 の Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
 
 対象外: 本物のエンジンでのページ翻訳、訳の質、速度、メモリ、熱、電池、実機での動き。
 
-変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
+変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
 ## 1. 確認用の記事の翻訳と復元
 
@@ -124,3 +124,53 @@ grep -E '^(ok|FAIL|exit)' "$RUN/bt-smoke.txt"
 ```
 
 期待: `FAIL` が無く、`exit 0`。日本語の訳文が出る。失敗したときの詳細は `$BUILD/bt-smoke.log`。`Engine/.build` は通常の開発の出力なので、先にあったときは消さない。
+
+## 7. 見えている段落が先、ページの変化への追従
+
+訳した順番は偽のエンジンのログの `start` で見る。`start` の後ろは、送った文の先頭 40 文字（リンクなどのタグも入る）。
+
+見えている段落が先（確認用の記事）。途中までスクロールしてから翻訳し、翻訳中に、訳すのが追いつかない速さで先へスクロールする（全部訳すまで 4 分ほどかかる）:
+
+```sh
+START=$(date '+%Y-%m-%d %H:%M:%S')
+xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -fakeDelay 60
+$DRIVE "$UDID" "$BUILD/drive" "wait オフ 20" scroll scroll scroll "sleep 2" "view $PWD/$RUN/view-start-$OS.txt" \
+    translate "wait 翻訳中 5" scroll scroll scroll scroll scroll scroll "sleep 1" "view $PWD/$RUN/view-scrolled-$OS.txt" "wait 完了 600" | tee -a "$RUN/drive-$OS.txt"
+xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+    --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/order-$OS.log"
+grep -E '\] (start|finish|cancel) ' "$RUN/order-$OS.log" | sed -E 's/^[^ ]+ ([^ ]+) .*FakeEngine\] /\1 /' | head -60
+for event in start finish cancel; do echo "$event $(grep -c "\] $event " "$RUN/order-$OS.log")"; done
+```
+
+期待:
+
+- 最初の 4 つの `start`（同時に始まるので、この中の順は問わない）が、`view-start` にある段落。記事の先頭（`Git`、`<b>Git</b> (` …）ではない。`view-start` の最初と最後の段落は、画面の端に触れているだけで見えていないことがあり、始まるのが遅くてもよい。
+- `view-scrolled` の時刻（`drive.sh` が `DRIVE view <時刻>` と出す）の前後で、`view-scrolled` に見えている段落が先に始まり、そのすぐ下（先読みの範囲、2 画面分）が続く。飛ばした段落（記事の先頭の `Git`、`Torvalds started developing Git` など）は、そのあとに始まる。スクロールの時点で訳していた 4 つはそのまま `finish` する。スクロールの途中で見えた段落が間に入ることはある。
+- 最後は `完了`。`start` と `finish` が同じ数で、`cancel` は 0（スクロールで見えなくなっても取り消さない）。`start` の数は 1 と同じで、段落の数より少し多い（タグが合わない段落は訳し直す）。
+
+ページの変化への追従。試験用のページ（[changes.html](../scripts/changes.html)）を手元で配り、翻訳中に段落を足し、書き換え、消し、訳したあとに外して戻す:
+
+```sh
+/usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory .pi/skills/verify-project/scripts > "$BUILD/server.log" 2>&1 & SERVER=$!
+START=$(date '+%Y-%m-%d %H:%M:%S')
+xcrun simctl launch --terminate-running-process "$UDID" $APP -engine fake -fakeDelay 200
+$DRIVE "$UDID" "$BUILD/drive" "open http://127.0.0.1:8765/changes.html" "sleep 3" translate "wait 翻訳中 5" "tap Change" \
+    "wait 完了 90" "page $PWD/$RUN/changes-translated-$OS.txt" "tap Hide" "sleep 2" "page $PWD/$RUN/changes-hidden-$OS.txt" \
+    "tap Show" "sleep 15" state "page $PWD/$RUN/changes-shown-$OS.txt" \
+    translate "wait オフ 10" "sleep 2" "page $PWD/$RUN/changes-off-$OS.txt" | tee -a "$RUN/drive-$OS.txt"
+kill "$SERVER"
+xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+    --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/changes-$OS.log"
+grep -E '\] (start|finish|cancel) ' "$RUN/changes-$OS.log" | sed -E 's/^[^ ]+ ([^ ]+) .*FakeEngine\] /\1 /'
+for page in translated hidden shown off; do echo "== $page"; cat "$RUN/changes-$page-$OS.txt"; echo; done
+```
+
+ポート 8765 が使われているときは、別の番号にする（使っているプロセスは止めない）。
+
+期待:
+
+- 最初の `start` は One、Two、Three、Four。Change のあと、Two と Three が `cancel` になり、`Rewritten three` と `Added after four` が Five と Seven より先に始まる（ページの順）。
+- Six の `start` は無い。取り消した Two と Three の `finish` も無い。ほかの 6 段落（One、Rewritten three、Four、Added、Five、Seven）は `start` と `finish` が 1 回ずつ。
+- `changes-translated`: 上の 6 段落がこの順に並び、どれも `［訳］` が 1 つ付く。Two と Six は無い。
+- `changes-hidden`: One だけが消える。`changes-shown`: `changes-translated` と同じで、One の `［訳］` は 1 つのまま。戻したあとも `完了` で、ログに One の 2 回目の `start` が無い。
+- `changes-off`: 6 段落が英語に戻る（One も）。Three は書き換えたあとの文、足した段落も残る。

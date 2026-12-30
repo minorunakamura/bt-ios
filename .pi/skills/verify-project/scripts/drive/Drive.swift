@@ -24,16 +24,23 @@ final class Drive: XCTestCase {
                 app.textFields["アドレス"].typeText(argument + "\n")
             case "address":
                 print("DRIVE address \(app.textFields["アドレス"].value as? String ?? "")")
+            case "scroll":
+                app.webViews.firstMatch.swipeUp()
+            case "tap":
+                app.webViews.buttons[argument].tap()
             case "sleep":
                 Thread.sleep(forTimeInterval: TimeInterval(argument)!)
-            case "page":
+            case "page", "view":
+                if parts[0] == "view" { print("DRIVE view \(Date.now.ISO8601Format(.iso8601(timeZone: .current, includingFractionalSeconds: true)))") }
+                let web = try app.webViews.firstMatch.snapshot()
                 var lines: [String] = []
                 func walk(_ element: any XCUIElementSnapshot, inLink: Bool) {
-                    if element.elementType == .link { lines.append("link \(element.label)") }
-                    if element.elementType == .staticText, !inLink { lines.append("text \(element.label)") }
+                    let shown = parts[0] == "page" || element.frame.intersects(web.frame)
+                    if shown, element.elementType == .link { lines.append("link \(element.label)") }
+                    if shown, element.elementType == .staticText, !inLink { lines.append("text \(element.label)") }
                     for child in element.children { walk(child, inLink: inLink || element.elementType == .link) }
                 }
-                walk(try app.webViews.firstMatch.snapshot(), inLink: false)
+                walk(web, inLink: false)
                 try lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
             default:
                 XCTFail("unknown step: \(step)")

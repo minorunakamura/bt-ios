@@ -47,10 +47,7 @@ final class TranslationTests: XCTestCase {
         button.tap()
         waitForButton("翻訳中", timeout: 10)
 
-        let address = app.textFields["アドレス"]
-        address.tap()
-        address.typeText("\(other)\n")
-        XCTAssertTrue(app.webViews.staticTexts["Another page."].waitForExistence(timeout: 10))
+        open(other, showing: "Another page.")
         waitForButton("オフ", timeout: 10)
 
         button.tap()
@@ -64,6 +61,109 @@ final class TranslationTests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Kept."].waitForExistence(timeout: 10))
         XCTAssertTrue(app.webViews.staticTexts["Another page."].exists)
         XCTAssertEqual(button.value as? String, "オフ")
+    }
+
+    func testTranslatesWhatIsInViewFirst() throws {
+        // 40 paragraphs, 4 in a screen (the gaps keep the next ones off its edges). The page writes down the order in
+        // which they change, and when it jumps.
+        let paragraphs = (10..<50).map { "<p id=\"p\($0)\">Paragraph \($0).</p>" }.joined()
+        let page = try serve("""
+            <meta name="viewport" content="width=device-width">
+            <style>p { height: 24vh; margin: 0 0 2vh } button { position: fixed; right: 0; top: 0; font-size: 2em }</style>
+            <button onclick="show(40); log('jump')">Jump</button>\(paragraphs)<pre>Log:</pre><script>
+            const log = (what) => { document.querySelector("pre").firstChild.data += " " + what }
+            const show = (number) => document.getElementById("p" + number).scrollIntoView()
+            new MutationObserver((records) => {
+              for (const { target } of records) if (target.localName === "p") log(target.id)
+            }).observe(document, { childList: true, subtree: true })
+            show(25)
+            </script>
+            """)
+        launch(fakeDelay: 100)
+        open(page, showing: "Paragraph 25.")
+        button.tap()
+        let log = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Log:'")).firstMatch
+        wait(for: [expectation(for: NSPredicate(format: "label MATCHES 'Log:( p[0-9]+){4,}'"), evaluatedWith: log)], timeout: 20)
+        app.webViews.buttons["Jump"].tap()
+        waitForButton("完了", timeout: 60)
+
+        let done = log.label.split(separator: " ").dropFirst().map(String.init)
+        XCTAssertEqual(Set(done.prefix(4)), ["p25", "p26", "p27", "p28"])
+        // The look-ahead range comes before the top of the page.
+        XCTAssertEqual(Set(done.filter { $0 != "jump" }.prefix(8)), Set((25...32).map { "p\($0)" }), log.label)
+        let jump = try XCTUnwrap(done.firstIndex(of: "jump"))
+        XCTAssertLessThan(jump, 20)
+        // Before those in view now come only the 4 that were being translated, and 4 that may start as the page scrolls.
+        XCTAssertTrue(Set(done[jump...].prefix(13)).isSuperset(of: ["p40", "p41", "p42", "p43"]), log.label)
+        XCTAssertEqual(done.filter { $0 != "jump" }.sorted(), (10..<50).map { "p\($0)" })
+    }
+
+    func testFollowsThePageAsItChanges() throws {
+        let page = try serve("""
+            <button onclick="change()">Change</button> <button onclick="hide()">Hide</button>
+            <button onclick="back()">Show</button> <button onclick="edit()">Edit</button>
+            <p>First text.</p><div><p id="tab">Tab text.</p></div><p id="kept">Kept text.</p><p id="live">Live text.</p>
+            <ul><li id="empty"></li><li id="outer">Outer text.</li></ul>
+            <p id="changed">Old text.</p><p id="removed">Removed text.</p><p id="last">Last text.</p>
+            <form name="title"></form>
+            <script>
+            const $ = (id) => document.getElementById(id)
+            const tab = $("tab"), live = $("live").firstChild
+            function change() {
+              $("changed").firstChild.data = "New text."
+              $("removed").remove()
+              $("empty").textContent = "Filled text."
+              $("outer").innerHTML = "<p>Inner text.</p>"
+              $("kept").insertAdjacentHTML("afterend", "<p>Added text.</p>")
+              $("last").insertAdjacentHTML("beforeend", '<img alt="Picture" width="20" height="20">')
+            }
+            const hide = () => tab.remove()
+            const back = () => document.querySelector("div").append(tab)
+            function edit() {
+              live.data = "Fresh text."
+              $("kept").append(" More text.")
+            }
+            </script>
+            """)
+        launch(fakeDelay: 200)
+        open(page, showing: "First text.")
+        button.tap()
+        waitForButton("翻訳中", timeout: 10)
+        app.webViews.buttons["Change"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["Added text."].waitForExistence(timeout: 5))
+        waitForButton("完了", timeout: 60)
+        let names = ["First", "Tab", "Kept", "Added", "Live", "Filled", "Inner", "New", "Last"]
+        XCTAssertEqual(try text(), names.map { "［訳］\($0)text." }.joined())
+        XCTAssertTrue(app.webViews.images["Picture"].exists)
+
+        app.webViews.buttons["Hide"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["［訳］Tab text."].waitForNonExistence(timeout: 5))
+        app.webViews.buttons["Show"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["［訳］Tab text."].waitForExistence(timeout: 5))
+        app.webViews.buttons["Edit"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["［訳］Fresh text."].waitForExistence(timeout: 20))
+        waitForButton("完了", timeout: 20)
+        XCTAssertEqual(
+            try text(),
+            "［訳］Firsttext.［訳］Tabtext.［訳］Kepttext.Moretext.［訳］Addedtext.［訳］Freshtext."
+                + "［訳］Filledtext.［訳］Innertext.［訳］Newtext.［訳］Lasttext.")
+
+        button.tap()
+        waitForButton("オフ", timeout: 10)
+        XCTAssertTrue(app.webViews.staticTexts["Tab text."].waitForExistence(timeout: 5))
+        XCTAssertEqual(
+            try text(), "Firsttext.Tabtext.Kepttext.Moretext.Addedtext.Freshtext.Filledtext.Innertext.Newtext.Lasttext.")
+    }
+
+    // The page's text, without the list's bullets and the labels of its buttons.
+    private func text() throws -> String {
+        ["•", "Change", "Hide", "Show", "Edit"].reduce(try pageContent().text) { $0.replacing($1, with: "") }
+    }
+
+    private func open(_ address: String, showing text: String) {
+        app.textFields["アドレス"].tap()
+        app.textFields["アドレス"].typeText("\(address)\n")
+        XCTAssertTrue(app.webViews.staticTexts[text].waitForExistence(timeout: 10))
     }
 
     private func launch(fakeDelay: Int) {

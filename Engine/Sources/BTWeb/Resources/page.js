@@ -1,5 +1,6 @@
-// Page script, in the app's own content world and the main frame only: lists the paragraphs as trees of inline nodes,
-// puts translated trees in their place and puts the original back. All text work (tags, prompt, retries) is native.
+// Page script, in the app's own content world and the main frame only: reports the paragraphs as trees of inline nodes,
+// where they are and how the page changes them, puts translated trees in their place and puts the original back. All
+// text work (tags, prompt, retries) is native.
 globalThis.btPage = (() => {
   // A block of a Draft.js editor (a read-only one shows an article, e.g. on X).
   const DRAFT_BLOCK = ".public-DraftStyleDefault-block";
@@ -61,13 +62,17 @@ globalThis.btPage = (() => {
     );
   }
 
+  function holdsBlock(el) {
+    const nested = el.matches(DRAFT_BLOCK) ? NESTED_IN_DRAFT_BLOCK : NESTED;
+    return [...el.querySelectorAll(nested)].some((b) => /\S/.test(b.textContent));
+  }
+
   // Worth sending, with no non-empty block inside, outside code and not editable.
   function isParagraph(el) {
-    const nested = el.matches(DRAFT_BLOCK) ? NESTED_IN_DRAFT_BLOCK : NESTED;
     return (
       !el.isContentEditable &&
       !el.parentElement?.closest("pre, code") &&
-      ![...el.querySelectorAll(nested)].some((b) => /\S/.test(b.textContent)) &&
+      !holdsBlock(el) &&
       hasTextToTranslate(textOf(el, true)) &&
       !isNamedLinkCell(el) &&
       !isCodeRowCell(el)
@@ -104,49 +109,149 @@ globalThis.btPage = (() => {
     });
   }
 
-  // Set while the page is being translated or is translated: the app's number for this time, and the paragraphs as
-  // {el, source, byId}, plus {original, shown} once translated. A paragraph's id is its index.
+  // Set while the page is being translated or is translated: the app's number for this time, and element -> paragraph
+  // {id, el, source, byId}, plus {original, translated, translatedText, shown} once translated. nodes goes once it is
+  // reported, visible and ahead come from the observers. A paragraph the page changes is a new one, with a new id.
   let run;
-  let paragraphs = [];
+  const paragraphs = new Map();
+  let lastId = 0;
+  let lastReport;
+
+  const observer = (key, options) =>
+    new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        const p = paragraphs.get(target);
+        if (p) p[key] = isIntersecting;
+      }
+      report();
+    }, options);
+  const viewObservers = [
+    observer("visible"),
+    // The look-ahead range: 2 screens below what is in view, in the page or in an element that scrolls by itself.
+    // Without rootMargin: WebKit applies scrollMargin to the page too, and both together reach much further.
+    observer("ahead", { scrollMargin: "0px 0px 200% 0px" }),
+  ];
+
+  const CHANGES = { childList: true, characterData: true, subtree: true };
+  // What apply writes comes here too: check() finds the paragraph as apply left it.
+  const mutations = new MutationObserver((records) => {
+    const touched = new Set();
+    for (const { target, addedNodes } of records) {
+      let el = target;
+      const root = target.getRootNode();
+      if (root !== document) {
+        // The page still holds the original nodes of a translated paragraph and changed one.
+        const p = [...paragraphs.values()].find((p) => p.original?.includes(root));
+        if (p) {
+          restore(p);
+          el = p.el;
+        }
+      }
+      // The change can make a paragraph of any element around it, or stop it from being one.
+      for (; el; el = el.parentElement) if (el instanceof Element && el.matches(PARAGRAPHS)) touched.add(el);
+      for (const node of addedNodes) {
+        if (!(node instanceof Element)) continue;
+        for (const inner of [node, ...node.querySelectorAll(PARAGRAPHS)]) if (inner.matches(PARAGRAPHS)) touched.add(inner);
+      }
+    }
+    touched.forEach(check);
+    report();
+  });
+
+  // An untranslated paragraph still has the text and the inline elements that were reported.
+  function isAsReported(p) {
+    const byId = [];
+    toInline(p.el, byId);
+    return textOf(p.el) === p.source && byId.length === p.byId.length && byId.every((el, id) => el === p.byId[id]);
+  }
+
+  // Takes el as the page has it now.
+  function check(el) {
+    const p = paragraphs.get(el);
+    if (p) {
+      if ((p.original ? textOf(el) === p.shown : isAsReported(p)) && !holdsBlock(el)) return;
+      if (p.original) restore(p);
+      forget(p);
+    }
+    if (!isParagraph(el)) return;
+    const byId = [];
+    paragraphs.set(el, { id: ++lastId, el, source: textOf(el), nodes: toInline(el, byId), byId });
+    for (const o of viewObservers) o.observe(el);
+  }
+
+  function forget(p) {
+    paragraphs.delete(p.el);
+    for (const o of viewObservers) o.unobserve(p.el);
+  }
+
+  // Tells the app the page as it is now. With new paragraphs it waits for the observers, which call this again: the app
+  // must know what is in view before it starts any, also in the room that removed paragraphs make.
+  function report() {
+    // A translated one stays, to come back with its translation. Any other is a new one if it comes back.
+    for (const p of paragraphs.values()) if (!p.original && !p.el.isConnected) forget(p);
+    const list = [...document.querySelectorAll(PARAGRAPHS)].flatMap((el) => paragraphs.get(el) ?? []);
+    if (list.some((p) => p.visible === undefined || p.ahead === undefined)) return;
+    const ids = (key) => list.filter((p) => p[key]).map((p) => p.id);
+    const page = JSON.stringify({
+      // Not document.title: a form or img named "title" takes its place.
+      title: Reflect.get(Document.prototype, "title", document).toWellFormed(),
+      description: document.querySelector('meta[name="description"]')?.content?.trim().toWellFormed() ?? "",
+      paragraphs: list.map(({ id, nodes }) => ({ id, nodes })),
+      visible: ids("visible"),
+      ahead: ids("ahead"),
+    });
+    for (const p of list) p.nodes = undefined;
+    if (page === lastReport) return;
+    lastReport = page;
+    webkit.messageHandlers.bt.postMessage({ run, page });
+  }
 
   async function start(newRun) {
     stop(run);
     run = newRun;
     if (document.readyState === "loading")
       await new Promise((resolve) => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
-    if (run !== newRun) return null;
-    const list = [...document.querySelectorAll(PARAGRAPHS)].filter(isParagraph).map((el, id) => {
-      const byId = [];
-      const nodes = toInline(el, byId);
-      paragraphs.push({ el, source: textOf(el), byId });
-      return { id, nodes };
-    });
-    return JSON.stringify({
-      title: document.title.toWellFormed(),
-      description: document.querySelector('meta[name="description"]')?.content?.trim().toWellFormed() ?? "",
-      paragraphs: list,
-    });
+    if (run !== newRun) return;
+    mutations.observe(document, CHANGES);
+    document.querySelectorAll(PARAGRAPHS).forEach(check);
+    report();
   }
 
   function apply(ofRun, id, nodes) {
     if (run !== ofRun) return;
-    const p = paragraphs[id];
+    const p = [...paragraphs.values()].find((p) => p.id === id);
     // The page changed the paragraph meanwhile: it stays as the page made it.
-    if (!p.el.isConnected || textOf(p.el) !== p.source) return;
-    const translated = toDom(JSON.parse(nodes), p.byId);
+    if (!p?.el.isConnected || !isAsReported(p)) return;
+    p.translated = toDom(JSON.parse(nodes), p.byId);
     p.original = [...p.el.childNodes];
-    p.el.replaceChildren(...translated);
+    p.el.replaceChildren(...p.translated);
     p.shown = textOf(p.el);
+    p.translatedText = contentOf(p.translated);
+    for (const node of p.original) mutations.observe(node, CHANGES);
+  }
+
+  const contentOf = (nodes) => nodes.map((node) => node.textContent).join("");
+
+  // Puts the original of a translated paragraph back in the place of the translation. What the page added around it
+  // stays; a translation the page has changed or replaced is left as the page made it.
+  function restore(p) {
+    if (
+      p.translated.length > 0 &&
+      p.translated.every((node) => p.el.contains(node)) &&
+      contentOf(p.translated) === p.translatedText
+    ) {
+      p.translated[0].before(...p.original);
+      for (const node of p.translated) node.remove();
+    } else if (textOf(p.el) === p.shown) p.el.replaceChildren(...p.original);
   }
 
   function stop(ofRun) {
     if (run === undefined || run !== ofRun) return;
-    for (const p of paragraphs) {
-      // A translation the page has replaced since is left as the page made it.
-      if (p.original && textOf(p.el) === p.shown) p.el.replaceChildren(...p.original);
-    }
+    for (const o of [mutations, ...viewObservers]) o.disconnect();
+    for (const p of paragraphs.values()) if (p.original) restore(p);
     run = undefined;
-    paragraphs = [];
+    paragraphs.clear();
+    lastReport = undefined;
   }
 
   // The app turns translation off when the page leaves: one kept in the back/forward cache comes back untranslated.
