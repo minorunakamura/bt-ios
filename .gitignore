@@ -1,0 +1,9 @@
+BT.xcodeproj
+App/Info.plist
+.DS_Store
+.build/
+.swiftpm/
+xcuserdata/
+.llama.cpp/
+Engine/llama.xcframework/
+/docs/agents
