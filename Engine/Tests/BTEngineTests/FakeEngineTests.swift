@@ -34,6 +34,17 @@ private let marked: [RestoredNode] = [
     #expect(try await engine.translate(nodes).nodes == [.text("［訳］See the docs[8].")])
 }
 
+@Test func onlyTheFirstAttemptIsPreviewed() async throws {
+    let engine = FakeEngine(faults: [.init(.tagMismatch, times: 1)])
+    let previews = Mutex<[String]>([])
+    let result = try await engine.translate(nodes, preview: { text in previews.withLock { $0.append(text) } })
+    #expect(result.nodes == marked)
+    // A second attempt would start again from the beginning.
+    let shown = previews.withLock { $0 }
+    #expect(shown.last == "［訳］See the docs")
+    #expect(zip(shown, shown.dropFirst()).allSatisfy { $0.count < $1.count })
+}
+
 @Test func computationFaultHitsItsParagraphTheGivenTimes() async throws {
     let engine = FakeEngine(faults: [.init(.computation, text: "the docs", times: 1)])
     #expect(try await engine.translate([.text("Other.")]).nodes == [.text("［訳］Other.")])

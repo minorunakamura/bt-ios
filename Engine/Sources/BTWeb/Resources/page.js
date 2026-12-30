@@ -1,6 +1,6 @@
 // Page script, in the app's own content world and the main frame only: reports the paragraphs as trees of inline nodes,
-// where they are and how the page changes them, puts translated trees in their place and puts the original back. All
-// text work (tags, prompt, retries) is native.
+// where they are and how the page changes them, shows the translation so far, puts translated trees in their place and
+// puts the original back. All text work (tags, prompt, retries) is native.
 globalThis.btPage = (() => {
   // A block of a Draft.js editor (a read-only one shows an article, e.g. on X).
   const DRAFT_BLOCK = ".public-DraftStyleDefault-block";
@@ -110,9 +110,9 @@ globalThis.btPage = (() => {
   }
 
   // Set while the page is being translated or is translated: the app's number for this time, and element -> paragraph
-  // {id, el, source, byId}, plus {original, translated, translatedText, shown, shownAt} once translated, and
-  // originalChanged once the page changes its original. nodes goes once it is reported, visible and ahead come from the
-  // observers. A paragraph the page changes is a new one, with a new id.
+  // {id, el, source, byId}, plus preview while the translation so far is shown, {original, translated, translatedText,
+  // shown, shownAt} once translated, and originalChanged once the page changes its original. nodes goes once it is
+  // reported, visible and ahead come from the observers. A paragraph the page changes is a new one, with a new id.
   let run;
   const paragraphs = new Map();
 
@@ -123,6 +123,9 @@ globalThis.btPage = (() => {
   // Element -> its reactions in a row.
   // shortcut: a page that reacts by making the element itself anew is not counted, upgrade if a real page does that.
   let reactions = new WeakMap();
+  // Elements whose preview the page changed, or that got no translation after it: no preview until translation is off,
+  // or a page that reacts to previews would be translated forever.
+  let unpreviewed = new WeakSet();
   let lastId = 0;
   let lastReport;
 
@@ -142,15 +145,15 @@ globalThis.btPage = (() => {
   ];
 
   const CHANGES = { childList: true, characterData: true, subtree: true };
-  // What apply writes comes here too: check() finds the paragraph as apply left it.
+  // What apply and preview write comes here too: check() finds the paragraph as they left it.
   const mutations = new MutationObserver((records) => {
     const touched = new Set();
     for (const { target, addedNodes } of records) {
       let el = target;
       const root = target.getRootNode();
       if (root !== document) {
-        // The page still holds the original nodes of a translated paragraph and changed one.
-        const p = [...paragraphs.values()].find((p) => p.original?.includes(root));
+        // The page still holds the original nodes of a translated or previewed paragraph and changed one.
+        const p = [...paragraphs.values()].find((p) => (p.original ?? p.preview?.original)?.includes(root));
         if (p) {
           p.originalChanged = true;
           el = p.el;
@@ -174,12 +177,21 @@ globalThis.btPage = (() => {
     return textOf(p.el) === p.source && byId.length === p.byId.length && byId.every((el, id) => el === p.byId[id]);
   }
 
+  // The paragraph still shows its preview and nothing else.
+  function isAsPreviewed({ el, preview: { node, text }, originalChanged }) {
+    return el.childNodes.length === 1 && el.firstChild === node && node.data === text && !originalChanged;
+  }
+
   // Takes el as the page has it now.
   function check(el) {
     const p = paragraphs.get(el);
     if (p) {
       if (reactions.get(el) === MAX_REACTIONS) return;
-      const isUnchanged = p.original ? textOf(el) === p.shown && !p.originalChanged : isAsReported(p);
+      const isUnchanged = p.preview
+        ? isAsPreviewed(p)
+        : p.original
+          ? textOf(el) === p.shown && !p.originalChanged
+          : isAsReported(p);
       if (isUnchanged && !holdsBlock(el)) return;
       if (p.original) {
         const count = performance.now() - p.shownAt <= REACTION_MS ? (reactions.get(el) ?? 0) + 1 : 0;
@@ -196,6 +208,7 @@ globalThis.btPage = (() => {
   }
 
   function forget(p) {
+    dropPreview(p);
     paragraphs.delete(p.el);
     for (const o of viewObservers) o.unobserve(p.el);
   }
@@ -233,11 +246,83 @@ globalThis.btPage = (() => {
     report();
   }
 
+  const find = (ofRun, id) => (run === ofRun ? [...paragraphs.values()].find((p) => p.id === id) : undefined);
+
+  // Dims el, from the opacity it has (0 where the page hides it), and keeps its size: what is below does not jump up and
+  // back while the short text grows.
+  function setPreviewStyles(el) {
+    const { display, height, opacity } = getComputedStyle(el);
+    let size = { "min-height": height };
+    if (display === "table-cell") {
+      // min-height does nothing here, and height is a minimum. box-sizing is set because quirks mode takes the height as
+      // that of the border box anyway. A narrower cell would also change its column, and with it the other rows.
+      const box = el.getBoundingClientRect();
+      size = { "box-sizing": "border-box", height: `${box.height}px`, width: `${box.width}px` };
+    }
+    return Object.entries({ opacity: `${opacity * 0.7}`, ...size }).map(([name, value]) => {
+      const before = el.style.getPropertyValue(name);
+      const priority = el.style.getPropertyPriority(name);
+      el.style.setProperty(name, value);
+      return { name, value: el.style.getPropertyValue(name), before, priority };
+    });
+  }
+
+  // Shows the translation so far instead of the paragraph's content, dimmed. It is a bare text node: a page that writes
+  // to the paragraph's first child still reaches the paragraph.
+  function preview(ofRun, id, text) {
+    const p = find(ofRun, id);
+    if (!p || p.original || unpreviewed.has(p.el)) return;
+    if (!p.preview) {
+      if (!p.el.isConnected || !isAsReported(p)) return;
+      const original = [...p.el.childNodes];
+      const hadStyle = p.el.hasAttribute("style");
+      p.preview = { node: document.createTextNode(""), original, hadStyle, styles: setPreviewStyles(p.el) };
+      for (const node of original) mutations.observe(node, CHANGES);
+      p.el.replaceChildren(p.preview.node);
+    }
+    p.preview.text = p.preview.node.data = `${text}…`;
+  }
+
+  // Puts the original back in the place of the preview. What the page added around it stays, also in the same text node
+  // or in new nodes (innerHTML +=); where the page has changed or removed the preview itself, the paragraph is left as
+  // the page made it.
+  function endPreview(p) {
+    if (!p.preview) return;
+    const { text, original, styles, hadStyle } = p.preview;
+    p.preview = undefined;
+    const texts = document.createTreeWalker(p.el, NodeFilter.SHOW_TEXT);
+    let node = texts.nextNode();
+    while (node && !node.data.includes(text)) node = texts.nextNode();
+    if (node) {
+      const start = node.data.indexOf(text);
+      // Split only where the page added text: a split at an end leaves an empty node.
+      if (start > 0) node = node.splitText(start);
+      if (node.length > text.length) node.splitText(text.length);
+      // A node the page has put somewhere else meanwhile stays there.
+      node.replaceWith(...original.filter((n) => !n.parentNode));
+    }
+    for (const { name, value, before, priority } of styles)
+      if (p.el.style.getPropertyValue(name) === value) p.el.style.setProperty(name, before, priority);
+    // Reading the attribute first: WebKit writes it late, and would add an empty one after its removal.
+    if (!hadStyle && p.el.getAttribute("style") === "") p.el.removeAttribute("style");
+  }
+
+  // Ends a preview that no translation replaces.
+  function dropPreview(p) {
+    if (!p?.preview) return;
+    unpreviewed.add(p.el);
+    endPreview(p);
+  }
+
   function apply(ofRun, id, nodes) {
-    if (run !== ofRun) return;
-    const p = [...paragraphs.values()].find((p) => p.id === id);
+    const p = find(ofRun, id);
+    if (!p) return;
+    endPreview(p);
     // The page changed the paragraph meanwhile: it stays as the page made it.
-    if (!p?.el.isConnected || !isAsReported(p)) return;
+    if (!p.el.isConnected || !isAsReported(p)) {
+      unpreviewed.add(p.el);
+      return;
+    }
     p.translated = toDom(JSON.parse(nodes), p.byId);
     p.original = [...p.el.childNodes];
     p.el.replaceChildren(...p.translated);
@@ -265,10 +350,14 @@ globalThis.btPage = (() => {
   function stop(ofRun) {
     if (run === undefined || run !== ofRun) return;
     for (const o of [mutations, ...viewObservers]) o.disconnect();
-    for (const p of paragraphs.values()) if (p.original) restore(p);
+    for (const p of paragraphs.values()) {
+      dropPreview(p);
+      if (p.original) restore(p);
+    }
     run = undefined;
     paragraphs.clear();
     reactions = new WeakMap();
+    unpreviewed = new WeakSet();
     lastReport = undefined;
   }
 
@@ -278,5 +367,5 @@ globalThis.btPage = (() => {
     if (event.isTrusted) stop(run);
   });
 
-  return { start, apply, stop };
+  return { start, preview, fail: (ofRun, id) => dropPreview(find(ofRun, id)), apply, stop };
 })();

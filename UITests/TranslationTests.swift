@@ -73,8 +73,10 @@ final class TranslationTests: XCTestCase {
             <button onclick="show(40); log('jump')">Jump</button>\(paragraphs)<pre>Log:</pre><script>
             const log = (what) => { document.querySelector("pre").firstChild.data += " " + what }
             const show = (number) => document.getElementById("p" + number).scrollIntoView()
+            // The end of a preview and the translation after it come together, as one change.
             new MutationObserver((records) => {
-              for (const { target } of records) if (target.localName === "p") log(target.id)
+              for (const target of new Set(records.map((record) => record.target)))
+                if (target.localName === "p" && !target.textContent.endsWith("…")) log(target.id)
             }).observe(document, { childList: true, subtree: true })
             show(25)
             </script>
@@ -130,7 +132,9 @@ final class TranslationTests: XCTestCase {
         button.tap()
         waitForButton("翻訳中", timeout: 10)
         app.webViews.buttons["Change"].tap()
-        XCTAssertTrue(app.webViews.staticTexts["Added text."].waitForExistence(timeout: 5))
+        // Its translation may have begun to show.
+        let added = app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Added'")).firstMatch
+        XCTAssertTrue(added.waitForExistence(timeout: 5))
         waitForButton("完了", timeout: 60)
         let names = ["First", "Tab", "Kept", "Added", "Live", "Filled", "Inner", "New", "Last"]
         XCTAssertEqual(try text(), names.map { "［訳］\($0)text." }.joined())
@@ -153,6 +157,159 @@ final class TranslationTests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts["Tab text."].waitForExistence(timeout: 5))
         XCTAssertEqual(
             try text(), "Firsttext.Tabtext.Kepttext.Moretext.Addedtext.Freshtext.Filledtext.Innertext.Newtext.Lasttext.")
+    }
+
+    func testShowsTheTranslationSoFarAndKeepsWhatIsBelowInPlace() throws {
+        // In every frame the page looks at what its paragraphs show and where the text below them is. The first line has
+        // room for the mark the fake engine adds, and line-height is set because Japanese text is higher by default: the
+        // translation is as high as the original. Without a doctype, the height of a cell includes its padding.
+        let words = "A.<br>Words that go on over more than one line of the page, and then <a href=\"#w\">a link</a> to follow."
+        let page = try serve("""
+            <meta name="viewport" content="width=device-width">
+            <style>
+              body, td { line-height: 1.5 }
+              .box { padding: 12px; border: 3px solid } .border { box-sizing: border-box; opacity: 0.5 } td { padding: 8px; border: 1px solid }
+            </style>
+            <pre id="log">Log:</pre>
+            <p id="plain">\(words)</p><div>.</div>
+            <p class="box" style="min-height: 10px !important; color: green;">\(words)</p><div>.</div>
+            <p class="box border">\(words)</p><div>.</div>
+            <table><tr><td>\(words)</td><td>123</td></tr><tr><td>1</td><td>\(words) \(words)</td></tr></table><div>.</div>
+            <script>
+            const paragraphs = [...document.querySelectorAll("p, td")].filter((el) => el.querySelector("a"))
+            // In any order.
+            const style = (el) => el.getAttribute("style")?.split(";").map((part) => part.trim()).sort().join(";")
+            const styles = paragraphs.map(style)
+            const opacity = (el) => Number(getComputedStyle(el).opacity)
+            const opacities = new Map(paragraphs.map((el) => [el, opacity(el)]))
+            const below = [...document.querySelectorAll("div")]
+            const tops = () => below.map((el) => el.getBoundingClientRect().top + scrollY)
+            const first = tops()
+            const isPreview = (el) => el.textContent.endsWith("…")
+            const texts = paragraphs.map(() => []), times = paragraphs.map(() => [])
+            let moved = 0, links = 0, bright = 0
+            new MutationObserver((records) => {
+              const changed = new Set(records.map(({ target }) => target.nodeType === Node.TEXT_NODE ? target.parentNode : target))
+              paragraphs.forEach((el, i) => {
+                if (!changed.has(el) || !isPreview(el)) return
+                texts[i].push(el.textContent.slice(0, -1))
+                times[i].push(performance.now())
+              })
+            }).observe(document.body, { childList: true, characterData: true, subtree: true })
+            function look() {
+              const previews = paragraphs.filter(isPreview)
+              if (previews.length > 0) {
+                moved = Math.max(moved, ...tops().map((top, i) => Math.abs(top - first[i])))
+                links += previews.filter((el) => el.querySelector("a")).length
+                bright += previews.filter((el) => opacity(el) >= opacities.get(el)).length
+              }
+              requestAnimationFrame(look)
+            }
+            look()
+            setInterval(() => {
+              // While a tag is being generated the text stays the same.
+              const grows = texts.every((list) => new Set(list).size > 3 && list.every((text, i) => text.startsWith(list[i - 1] ?? "")))
+              const gap = Math.min(...times.flatMap((list) => list.slice(1).map((time, i) => time - list[i])))
+              const left = paragraphs.filter((el, i) => isPreview(el) || !el.querySelector("a") || style(el) !== styles[i] || opacity(el) !== opacities.get(el)).length
+              document.getElementById("log").textContent = `Log: grows ${grows}, moved ${moved.toFixed(1)}, links ${links}, bright ${bright}, often ${gap < 149}, left ${left}, gap ${Math.round(gap)}`
+            }, 500)
+            </script>
+            """)
+        launch(fakeDelay: 20)
+        open(page, showing: "123")
+        button.tap()
+        waitForButton("完了", timeout: 60)
+        let log = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Log:'")).firstMatch
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertTrue(
+            log.label.hasPrefix("Log: grows true, moved 0.0, links 0, bright 0, often false, left 0,"), log.label)
+        XCTAssertEqual(try pageContent().text.components(separatedBy: "［訳］").count - 1, 5)
+    }
+
+    func testPutsAPreviewedParagraphBack() throws {
+        // The page says what its paragraph holds. Its script can keep a node of the original and change it, or add to it.
+        let page = try serve("""
+            <button onclick="add()">Add</button>
+            <p id="styled" style="opacity: 0.9; min-height: 30px !important;">Styled text with <a href="#s">a link</a> that stays.</p>
+            <p id="bare">Bare text with <a href="#b">a link</a> that stays.</p><pre></pre>
+            <script>
+            const $ = (id) => document.getElementById(id)
+            const first = ["styled", "bare"].map((id) => $(id).outerHTML)
+            const link = document.querySelector("#bare a")
+            function add() {
+              link.textContent = "a new link"
+              $("styled").append(" Added.")
+            }
+            const expected = () => [first[0].replace("</p>", " Added.</p>"), first[1].replace("a link", "a new link")]
+            setInterval(() => {
+              const now = ["styled", "bare"].map((id) => $(id).outerHTML)
+              const is = (list) => list.every((html, i) => html === now[i])
+              const previews = ["styled", "bare"].filter((id) => $(id).textContent.endsWith("…")).length
+              document.querySelector("pre").textContent = `Log: ${previews === 2 ? "previews" : is(first) ? "original" : is(expected()) ? "changed" : "other"}`
+            }, 100)
+            </script>
+            """)
+        launch(fakeDelay: 200)
+        open(page, showing: "Log: original")
+        let shows = { (state: String) in
+            XCTAssertTrue(self.app.webViews.staticTexts["Log: \(state)"].waitForExistence(timeout: 5), state)
+        }
+        button.tap()
+        shows("previews")
+        button.tap()
+        waitForButton("オフ", timeout: 5)
+        shows("original")
+
+        button.tap()
+        shows("previews")
+        app.webViews.buttons["Add"].tap()
+        // From here on they are translated without a preview.
+        shows("changed")
+        waitForButton("完了", timeout: 60)
+        XCTAssertTrue(app.webViews.links["a new link"].exists)
+        XCTAssertTrue(try pageContent().text.contains("［訳］Styledtextwithalinkthatstays.Added."))
+        button.tap()
+        waitForButton("オフ", timeout: 5)
+        shows("changed")
+    }
+
+    func testStopsTranslatingParagraphsThatReactToTheirPreview() throws {
+        // The page adds a note whenever it sees a preview: after it, in its place, by rewriting it, or
+        // by adding to its HTML or its text.
+        let page = try serve("""
+            <p>Plain text.</p><p id="after">After text that is long.</p><p id="instead">Instead text that is long.</p>
+            <p id="within">Within text that is long.</p><p id="html">Html text that is long.</p><p id="data">Data text that is long.</p>
+            <script>
+            new MutationObserver(() => {
+              for (const el of document.querySelectorAll("p[id]")) {
+                if (!el.textContent.endsWith("…")) continue
+                if (el.id === "after") el.append(" (note)")
+                else if (el.id === "instead") el.textContent = "Instead (note)"
+                else if (el.id === "within") el.firstChild.data = "Within (note)"
+                else if (el.id === "html") el.innerHTML += "<small> (note)</small>"
+                else el.firstChild.data += " (note)"
+              }
+            }).observe(document.body, { childList: true, characterData: true, subtree: true })
+            </script>
+            """)
+        launch(fakeDelay: 20)
+        open(page, showing: "Plain text.")
+        button.tap()
+        waitForButton("完了", timeout: 30)
+        // Between a translation and the reaction to it, the button can show "完了" for a moment.
+        Thread.sleep(forTimeInterval: 2)
+        let originals = [
+            "Plaintext.", "Aftertextthatislong.(note)", "Instead(note)", "Within(note)", "Htmltextthatislong.(note)",
+            "Datatextthatislong.(note)",
+        ]
+        let translated = originals.map { "［訳］\($0)" }.joined()
+        XCTAssertEqual(try text(), translated)
+        Thread.sleep(forTimeInterval: 5)
+        XCTAssertEqual(try text(), translated)
+        XCTAssertEqual(button.value as? String, "完了")
+        button.tap()
+        waitForButton("オフ", timeout: 5)
+        XCTAssertEqual(try text(), originals.joined())
     }
 
     func testStopsTranslatingParagraphsThatReactToTheirTranslation() throws {
@@ -281,7 +438,7 @@ final class TranslationTests: XCTestCase {
     // Serves one page on this machine until the test ends.
     private func serve(_ html: String) throws -> String {
         let listener = try NWListener(using: .tcp)
-        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(html.utf8.count)\r\nConnection: close\r\n\r\n\(html)"
+        let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(html.utf8.count)\r\nConnection: close\r\n\r\n\(html)"
         listener.newConnectionHandler = { connection in
             connection.start(queue: .global())
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
