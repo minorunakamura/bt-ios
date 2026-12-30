@@ -5,7 +5,7 @@ import WebKit
 
 struct BrowserView: View {
     @State private var translator = PageTranslator()
-    @State private var engine: (any TranslationEngine)?
+    @State private var engine: EngineOwner?
     @State private var address = ""
     @State private var addressSelection: TextSelection?
     @FocusState private var editingAddress: Bool

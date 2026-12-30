@@ -21,7 +21,7 @@ public final class PageTranslator {
     // Counts the times translation was turned on or off: an answer for an older number is late and is dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var order: TranslationOrder?
-    @ObservationIgnored private var engine: (any TranslationEngine)?
+    @ObservationIgnored private var engine: EngineOwner?
     // The paragraphs being translated, by id.
     @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
 
@@ -52,7 +52,7 @@ public final class PageTranslator {
         }
     }
 
-    public func turnOn(with engine: any TranslationEngine) {
+    public func turnOn(with engine: EngineOwner) {
         reset()
         state = .translating
         self.engine = engine
@@ -116,7 +116,7 @@ public final class PageTranslator {
                         arguments: ["run": run, "id": paragraph.id, "nodes": String(decoding: nodes, as: UTF8.self)],
                         contentWorld: Self.world)
                 } else {
-                    // A paragraph that fails stays in its original text.
+                    // A paragraph that fails stays in its original text, with a mark.
                     _ = try? await page.callJavaScript(
                         "btPage.fail(run, id)", arguments: ["run": run, "id": paragraph.id], contentWorld: Self.world)
                 }

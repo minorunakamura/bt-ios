@@ -1,10 +1,10 @@
 # Feature Map
 
-対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示（iOS 26 と 27 の Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
+対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致（iOS 26 と 27 の Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
 
-対象外: 本物のエンジンでのページ翻訳、訳の質、速度、メモリ、熱、電池、実機での動き。
+対象外: 本物のエンジンでのページ翻訳と計算の失敗、訳の質、速度、メモリ、熱、電池、実機での動き。
 
-変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7、8 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
+変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜9 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
 ## 1. 確認用の記事の翻訳と復元
 
@@ -110,7 +110,7 @@ xcodebuild build -quiet -project BT.xcodeproj -scheme BT -configuration Release 
 for configuration in Release Debug; do
     echo "== $configuration"
     (cd "$BUILD/app/Build/Products/$configuration-iphonesimulator/BT.app" && find . -name 'check-article*' &&
-        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|［訳］' .)
+        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|［訳］' .)
 done | tee "$RUN/release-contents.txt"
 ```
 
@@ -253,3 +253,47 @@ for page in preview done; do echo "== $page"; cat "$RUN/below-$page-$OS.txt"; ec
 - `below-done`: 3 段落に `［訳］` が付き、リンクが 3 つとも戻り、「…」が無い。
 
 途中の更新が 0.15 秒に 1 回を超えないこと、途中の表示に反応するページで終わること、途中の表示中のページの書き換えは、UI テスト（`testShowsTheTranslationSoFar…`、`…ReactToTheirPreview`、`testPutsAPreviewedParagraphBack`）が確かめる。
+
+## 9. 計算の失敗とタグの不一致
+
+起動引数で、確認用の記事の決まった段落に失敗を起こす。失敗させるのは 2 つ目の段落（`Design goals of Git include speed…`。リンク 3 つ、脚注 3 つ）、タグを落とすのは冒頭の別の段落（`As with most other distributed…`。リンク 7 つ、脚注 1 つ）。読み込みと失敗の回数は偽のエンジンのログで数える。
+
+失敗を 1 回だけ起こす:
+
+```sh
+START=$(date '+%Y-%m-%d %H:%M:%S')
+xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -fakeFail "Design goals" -fakeFailTimes 1
+$DRIVE "$UDID" "$BUILD/drive" "wait オフ 20" "page $PWD/$RUN/fail-original-$OS.txt" \
+    translate "wait 完了 60" "page $PWD/$RUN/fail-once-$OS.txt" | tee -a "$RUN/drive-$OS.txt"
+xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+    --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/fail-once-$OS.log"
+for event in load fail; do echo "$event $(grep -cE "\] $event( |\$)" "$RUN/fail-once-$OS.log")"; done
+grep -E 'Gitの設計目標|Design goals|翻訳できませんでした' "$RUN/fail-once-$OS.txt"
+```
+
+期待: `load 2`（最初の読み込みと、読み込み直し 1 回）、`fail 1`。最後の `grep` は `Gitの設計目標` の行だけを出し、`Design goals` と `翻訳できませんでした` は出ない。
+
+失敗を続け、別の段落のタグを落とす。そのあと翻訳をオフにする:
+
+```sh
+START=$(date '+%Y-%m-%d %H:%M:%S')
+xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake \
+    -fakeFail "Design goals" -fakeMismatch "As with most other distributed"
+$DRIVE "$UDID" "$BUILD/drive" "wait オフ 20" translate "wait 完了 60" state "page $PWD/$RUN/fail-always-$OS.txt" \
+    "screenshot $PWD/$RUN/fail-always-$OS.png" translate "wait オフ 10" "sleep 2" "page $PWD/$RUN/fail-off-$OS.txt" \
+    "screenshot $PWD/$RUN/fail-off-$OS.png" | tee -a "$RUN/drive-$OS.txt"
+xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+    --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/fail-always-$OS.log"
+for event in load fail; do echo "$event $(grep -cE "\] $event( |\$)" "$RUN/fail-always-$OS.log")"; done
+diff "$RUN/fail-once-$OS.txt" "$RUN/fail-always-$OS.txt"
+cmp "$RUN/fail-original-$OS.txt" "$RUN/fail-off-$OS.txt" && echo 復元した
+```
+
+期待:
+
+- `load 2`、`fail 2`（訳し直しも失敗する）。最後まで進み、`state` は `完了 enabled`。
+- `diff` に出る違いは 2 つの段落だけ。`Design goals of Git…` は英語の原文で、リンクと脚注が残り、最後に `⚠︎ 翻訳できませんでした` が付く。`As with most other…` は、`［訳］` で始まる 1 つの文字だけの訳になり（文字だけで送る文は録っていないので、偽のエンジンは英文に `［訳］` を付けて返す）、リンク 7 つと脚注のリンク `[14]` が無い（文字としては残る）。
+- `fail-always` のスクリーンショットで、`Design goals…` の段落の最後に、赤い地に白い文字の印が見える。
+- `復元した` が出る。`fail-off` のスクリーンショットに印が無い。
+
+ページのスタイルや Content-Security-Policy があっても印が出ること、印の付いた段落をページが書き換えると訳し直すこと、要素の属性まで元に戻ることは、UI テスト `testMarksAParagraphThatKeepsFailing` が確かめる。

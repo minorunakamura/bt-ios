@@ -372,6 +372,61 @@ final class TranslationTests: XCTestCase {
         waitForButton("完了", timeout: 10)
     }
 
+    func testTranslatesAParagraphAgainAfterAFailure() throws {
+        let page = try serve("<p>First text.</p><p>Bad text.</p><p>Last text.</p>")
+        launch(fakeDelay: 0, "-fakeFail", "Bad", "-fakeFailTimes", "1")
+        open(page, showing: "First text.")
+        button.tap()
+        waitForButton("完了", timeout: 10)
+        XCTAssertEqual(try text(), "［訳］Firsttext.［訳］Badtext.［訳］Lasttext.")
+        XCTAssertEqual(marks.count, 0)
+    }
+
+    func testMarksAParagraphThatKeepsFailing() throws {
+        // A page that allows no styles but those its scripts set, and has its own style for what follows a paragraph.
+        let page = try serve("""
+            <meta http-equiv="Content-Security-Policy" content="style-src 'none'">
+            <button onclick="document.getElementById('bad').textContent = 'New text.'">Edit</button>
+            <p>First text.</p><p id="bad">Bad <a href="#b">text</a>.</p><p>Loose <a href="#l">text</a>.</p><p>Last text.</p><pre></pre>
+            <script>
+            const sheet = new CSSStyleSheet()
+            sheet.replaceSync("p::after { content: '' !important; display: none !important }")
+            document.adoptedStyleSheets = [sheet]
+            const state = () => [...document.querySelectorAll("p")].map((el) => el.outerHTML).join() + document.adoptedStyleSheets.length
+            const first = state()
+            setInterval(() => { document.querySelector("pre").textContent = `Log: ${state() === first ? "original" : "changed"}` }, 100)
+            </script>
+            """)
+        // "Bad" loses its tags twice, so its preview is shown before it fails as text alone.
+        launch(fakeDelay: 20, "-fakeFail", "Bad text", "-fakeMismatch", "text</a>")
+        open(page, showing: "Log: original")
+        button.tap()
+        waitForButton("完了", timeout: 10)
+        XCTAssertTrue(app.webViews.staticTexts["Log: changed"].waitForExistence(timeout: 5))
+        XCTAssertEqual(marks.count, 1)
+        let mark = marks.firstMatch.label.filter { !$0.isWhitespace }
+        XCTAssertEqual(try text(), "［訳］Firsttext.Badtext.\(mark)［訳］Loosetext.［訳］Lasttext.Log:changed")
+        // The link that is left is the one of the original text.
+        XCTAssertEqual(try pageContent().links.count, 1)
+
+        button.tap()
+        waitForButton("オフ", timeout: 5)
+        XCTAssertTrue(app.webViews.staticTexts["Log: original"].waitForExistence(timeout: 5))
+        XCTAssertEqual(marks.count, 0)
+
+        button.tap()
+        waitForButton("完了", timeout: 10)
+        XCTAssertEqual(marks.count, 1)
+        app.webViews.buttons["Edit"].tap()
+        XCTAssertTrue(app.webViews.staticTexts["［訳］New text."].waitForExistence(timeout: 5))
+        XCTAssertEqual(marks.count, 0)
+    }
+
+    // The marks of the paragraphs that failed.
+    private var marks: XCUIElementQuery {
+        app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS '翻訳できませんでした'"))
+    }
+
     // The page's text, without the list's bullets and the labels of its buttons.
     private func text() throws -> String {
         ["•", "Change", "Hide", "Show", "Edit"].reduce(try pageContent().text) { $0.replacing($1, with: "") }
@@ -383,8 +438,8 @@ final class TranslationTests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts[text].waitForExistence(timeout: 10))
     }
 
-    private func launch(fakeDelay: Int) {
-        app.launchArguments = ["-checkArticle", "YES", "-engine", "fake", "-fakeDelay", "\(fakeDelay)"]
+    private func launch(fakeDelay: Int, _ arguments: String...) {
+        app.launchArguments = ["-checkArticle", "YES", "-engine", "fake", "-fakeDelay", "\(fakeDelay)"] + arguments
         app.launch()
         XCTAssertTrue(app.webViews.staticTexts["Git"].firstMatch.waitForExistence(timeout: 30))
         wait(for: [expectation(for: NSPredicate(format: "enabled == true"), evaluatedWith: button)], timeout: 10)

@@ -14,14 +14,13 @@ public func recordedTranslations(_ jsonl: String) throws -> [String: String] {
     return Dictionary(lines.map { ($0.source, $0.translation) }, uniquingKeysWith: { $1 })
 }
 
-// Passes everything on to `engine` and writes each completion to `file`.
+// Passes everything on to `engine` and adds each completion to an existing file: a reloaded engine goes on with it.
 public actor RecordingEngine: TranslationEngine {
     private let engine: any TranslationEngine
     private let file: FileHandle
 
     public init(_ engine: any TranslationEngine, to url: URL) throws {
         self.engine = engine
-        try Data().write(to: url)
         file = try FileHandle(forWritingTo: url)
     }
 
@@ -40,6 +39,7 @@ public actor RecordingEngine: TranslationEngine {
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             let line = RecordedCompletion(source: try sentSource(prompt), translation: completion.text)
+            try file.seekToEnd()
             try file.write(contentsOf: encoder.encode(line) + Data("\n".utf8))
         }
         return completion
