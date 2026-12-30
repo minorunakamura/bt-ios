@@ -1,0 +1,26 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Reacting page</title></head><body>
+<!-- The page adds a note to every link it has not seen, and a translated link is a new one. -->
+<p>Plain has no link and never changes.</p>
+<p id="marked">Marked has <a href="#m">a marked link</a> in it.</p>
+<p id="inside">Inside has <a href="#i">an inside link</a> in it.</p>
+<p id="after">After has <a href="#a">an after link</a> in it.</p>
+<script>
+const seen = new WeakSet()
+const NOTE = " (opens in new window)"
+function annotate() {
+  // The mark on the link is copied with it, so its translation gets no second note.
+  for (const link of document.querySelectorAll("#marked a:not([data-seen])")) {
+    link.dataset.seen = ""
+    link.append(NOTE)
+  }
+  for (const link of document.querySelectorAll("#inside a, #after a")) {
+    if (seen.has(link)) continue
+    seen.add(link)
+    if (link.closest("#inside")) link.append(NOTE)
+    else link.insertAdjacentHTML("afterend", `<small>${NOTE}</small>`)
+  }
+}
+annotate()
+new MutationObserver(annotate).observe(document.body, { childList: true, subtree: true })
+</script></body></html>

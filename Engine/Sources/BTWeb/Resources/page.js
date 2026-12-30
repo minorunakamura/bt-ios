@@ -110,10 +110,19 @@ globalThis.btPage = (() => {
   }
 
   // Set while the page is being translated or is translated: the app's number for this time, and element -> paragraph
-  // {id, el, source, byId}, plus {original, translated, translatedText, shown} once translated. nodes goes once it is
-  // reported, visible and ahead come from the observers. A paragraph the page changes is a new one, with a new id.
+  // {id, el, source, byId}, plus {original, translated, translatedText, shown, shownAt} once translated, and
+  // originalChanged once the page changes its original. nodes goes once it is reported, visible and ahead come from the
+  // observers. A paragraph the page changes is a new one, with a new id.
   let run;
   const paragraphs = new Map();
+
+  // A page whose script changes every translation it sees would be translated forever. A change this soon after the
+  // translation is a reaction to it, and after this many in a row the paragraph stays as it is until translation is off.
+  const REACTION_MS = 1000;
+  const MAX_REACTIONS = 3;
+  // Element -> its reactions in a row.
+  // shortcut: a page that reacts by making the element itself anew is not counted, upgrade if a real page does that.
+  let reactions = new WeakMap();
   let lastId = 0;
   let lastReport;
 
@@ -143,7 +152,7 @@ globalThis.btPage = (() => {
         // The page still holds the original nodes of a translated paragraph and changed one.
         const p = [...paragraphs.values()].find((p) => p.original?.includes(root));
         if (p) {
-          restore(p);
+          p.originalChanged = true;
           el = p.el;
         }
       }
@@ -169,8 +178,15 @@ globalThis.btPage = (() => {
   function check(el) {
     const p = paragraphs.get(el);
     if (p) {
-      if ((p.original ? textOf(el) === p.shown : isAsReported(p)) && !holdsBlock(el)) return;
-      if (p.original) restore(p);
+      if (reactions.get(el) === MAX_REACTIONS) return;
+      const isUnchanged = p.original ? textOf(el) === p.shown && !p.originalChanged : isAsReported(p);
+      if (isUnchanged && !holdsBlock(el)) return;
+      if (p.original) {
+        const count = performance.now() - p.shownAt <= REACTION_MS ? (reactions.get(el) ?? 0) + 1 : 0;
+        reactions.set(el, count);
+        if (count === MAX_REACTIONS) return;
+        restore(p);
+      }
       forget(p);
     }
     if (!isParagraph(el)) return;
@@ -226,6 +242,7 @@ globalThis.btPage = (() => {
     p.original = [...p.el.childNodes];
     p.el.replaceChildren(...p.translated);
     p.shown = textOf(p.el);
+    p.shownAt = performance.now();
     p.translatedText = contentOf(p.translated);
     for (const node of p.original) mutations.observe(node, CHANGES);
   }
@@ -251,6 +268,7 @@ globalThis.btPage = (() => {
     for (const p of paragraphs.values()) if (p.original) restore(p);
     run = undefined;
     paragraphs.clear();
+    reactions = new WeakMap();
     lastReport = undefined;
   }
 
