@@ -96,16 +96,31 @@ public final class PageTranslator {
         guard let engine else { return }
         for paragraph in order?.next() ?? [] {
             tasks[paragraph.id] = Task { [run] in
-                // A paragraph that fails stays in its original text.
-                let translation = try? await engine.translate(paragraph.nodes, context: paragraph.context)
+                // Only the newest text waits for its turn: the page gets one every 0.15 seconds at most.
+                let (texts, newest) = AsyncStream.makeStream(of: String.self, bufferingPolicy: .bufferingNewest(1))
+                let showing = Task {
+                    for await text in texts where !text.isEmpty && !Task.isCancelled {
+                        _ = try? await page.callJavaScript(
+                            "btPage.preview(run, id, text)", arguments: ["run": run, "id": paragraph.id, "text": text],
+                            contentWorld: Self.world)
+                        try? await Task.sleep(for: .milliseconds(150))
+                    }
+                }
+                let translation = try? await engine.translate(
+                    paragraph.nodes, context: paragraph.context, preview: { newest.yield($0) })
+                showing.cancel()
                 guard run == self.run, !Task.isCancelled else { return }
                 if let translation, let nodes = try? JSONEncoder().encode(translation.nodes) {
                     _ = try? await page.callJavaScript(
                         "btPage.apply(run, id, nodes)",
                         arguments: ["run": run, "id": paragraph.id, "nodes": String(decoding: nodes, as: UTF8.self)],
                         contentWorld: Self.world)
-                    guard run == self.run, !Task.isCancelled else { return }
+                } else {
+                    // A paragraph that fails stays in its original text.
+                    _ = try? await page.callJavaScript(
+                        "btPage.fail(run, id)", arguments: ["run": run, "id": paragraph.id], contentWorld: Self.world)
                 }
+                guard run == self.run, !Task.isCancelled else { return }
                 tasks[paragraph.id] = nil
                 order?.finish(paragraph.id)
                 startNext()

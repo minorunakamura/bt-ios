@@ -1,10 +1,10 @@
 # Feature Map
 
-対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従（iOS 26 と 27 の Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
+対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示（iOS 26 と 27 の Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
 
 対象外: 本物のエンジンでのページ翻訳、訳の質、速度、メモリ、熱、電池、実機での動き。
 
-変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
+変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7、8 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
 ## 1. 確認用の記事の翻訳と復元
 
@@ -145,6 +145,7 @@ for event in start finish cancel; do echo "$event $(grep -c "\] $event " "$RUN/o
 期待:
 
 - 最初の 4 つの `start`（同時に始まるので、この中の順は問わない）が、`view-start` にある段落。記事の先頭（`Git`、`<b>Git</b> (` …）ではない。`view-start` の最初と最後の段落は、画面の端に触れているだけで見えていないことがあり、始まるのが遅くてもよい。
+- `view-scrolled` で訳している最中の段落は、途中の訳文（末尾に「…」）で出る。ログの原文とは、録った訳（`App/Debug/check-article.jsonl`）で対応を取る。
 - `view-scrolled` の時刻（`drive.sh` が `DRIVE view <時刻>` と出す）の前後で、`view-scrolled` に見えている段落が先に始まり、そのすぐ下（先読みの範囲、2 画面分）が続く。飛ばした段落（記事の先頭の `Git`、`Torvalds started developing Git` など）は、そのあとに始まる。スクロールの時点で訳していた 4 つはそのまま `finish` する。スクロールの途中で見えた段落が間に入ることはある。
 - 最後は `完了`。`start` と `finish` が同じ数で、`cancel` は 0（スクロールで見えなくなっても取り消さない）。`start` の数は 1 と同じで、段落の数より少し多い（タグが合わない段落は訳し直す）。
 
@@ -203,3 +204,52 @@ for page in original first first-off again again-off; do echo "== $page"; cat "$
 - 10 秒後も `完了 enabled` で、`増えていない` が出る。
 - `reactions-first` と `reactions-again`: 4 段落とも `［訳］` で始まる。Inside と After は注記が増えている。
 - `reactions-first-off` と `reactions-again-off`: Plain と Marked が `reactions-original` と同じ文に戻る。Inside と After には、ページが足した注記が残る。Inside は、ページが訳文の中を書き換えたので `［訳］` も残る。
+
+## 8. 途中の文字の表示
+
+訳している間、段落に途中の文字が薄い色と末尾の「…」で出て、訳し終わると正式な訳に替わる。
+
+確認用の記事を遅くした偽のエンジンで訳し、途中と完了後の画面を撮る（全部訳すまで 3 分ほどかかる）:
+
+```sh
+xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -fakeDelay 40
+$DRIVE "$UDID" "$BUILD/drive" "wait オフ 20" "screenshot $PWD/$RUN/preview-before-$OS.png" translate "wait 翻訳中 5" \
+    "sleep 3" "view $PWD/$RUN/preview-early-$OS.txt" "screenshot $PWD/$RUN/preview-early-$OS.png" \
+    "sleep 3" "view $PWD/$RUN/preview-later-$OS.txt" "screenshot $PWD/$RUN/preview-later-$OS.png" \
+    "wait 完了 600" "view $PWD/$RUN/preview-done-$OS.txt" "screenshot $PWD/$RUN/preview-done-$OS.png" | tee -a "$RUN/drive-$OS.txt"
+for at in early later; do echo "== $at"; grep '…$' "$RUN/preview-$at-$OS.txt"; done
+grep -c '…$' "$RUN/preview-done-$OS.txt"
+grep -c '^link \[' "$RUN/preview-done-$OS.txt"
+```
+
+期待:
+
+- `early` と `later` に「…」で終わる日本語の段落があり、同じ段落は `later` のほうが長く、`early` の文字（末尾の「…」を除く）で始まる。タグ（`<a id=…>` など）は出ない。
+- 途中のスクリーンショットで、その段落の文字が薄く、下線の付いたリンクが無い。文字が短い間は下に空きがあり、`preview-before` と比べて次の段落の位置が変わっていない（上の段落が訳し終わったあとは、訳の長さの分だけ動いてよい）。
+- 完了後は「…」で終わる行が 0 件（最後から 2 つ目の `grep -c`。終了コードは 1 になる）。脚注のリンクがあり、スクリーンショットでは文字が元の濃さで、リンクに下線がある。
+
+下の文が動かないことと、途中でオフにすると戻ること。試験用のページ（[preview.html](../scripts/preview.html)）は、ふつうの段落、余白と枠のある段落、表のセルの下に、訳さない文（`Below`）を置いている:
+
+```sh
+/usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory .pi/skills/verify-project/scripts > "$BUILD/server.log" 2>&1 & SERVER=$!
+xcrun simctl launch --terminate-running-process "$UDID" $APP -engine fake -fakeDelay 200
+$DRIVE "$UDID" "$BUILD/drive" "open http://127.0.0.1:8765/preview.html" "sleep 3" "page $PWD/$RUN/below-original-$OS.txt" \
+    "top Below one" "top Below two" "top Below three" translate "wait 翻訳中 5" \
+    "sleep 3" "page $PWD/$RUN/below-preview-$OS.txt" "screenshot $PWD/$RUN/below-preview-$OS.png" \
+    "top Below one" "top Below two" "top Below three" state translate "wait オフ 10" "sleep 2" \
+    "page $PWD/$RUN/below-off-$OS.txt" "screenshot $PWD/$RUN/below-off-$OS.png" \
+    "top Below one" "top Below two" "top Below three" \
+    translate "wait 完了 90" "page $PWD/$RUN/below-done-$OS.txt" | tee "$RUN/below-$OS.txt"
+kill "$SERVER"
+cmp "$RUN/below-original-$OS.txt" "$RUN/below-off-$OS.txt" && echo 復元した
+for page in preview done; do echo "== $page"; cat "$RUN/below-$page-$OS.txt"; echo; done
+```
+
+期待:
+
+- `top` は 3 つの `Below` を、訳す前、途中、オフのあとの順に出す。3 回とも同じ値。途中の `state` は `翻訳中 enabled`。
+- `below-preview`: One、Two、Three が `［訳］` で始まり「…」で終わる途中の文字で、リンクが無い。
+- `復元した` が出る。`below-off` のスクリーンショットで、文字が元の濃さで、リンクに下線がある。
+- `below-done`: 3 段落に `［訳］` が付き、リンクが 3 つとも戻り、「…」が無い。
+
+途中の更新が 0.15 秒に 1 回を超えないこと、途中の表示に反応するページで終わること、途中の表示中のページの書き換えは、UI テスト（`testShowsTheTranslationSoFar…`、`…ReactToTheirPreview`、`testPutsAPreviewedParagraphBack`）が確かめる。

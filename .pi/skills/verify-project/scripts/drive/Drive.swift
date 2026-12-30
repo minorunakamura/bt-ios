@@ -42,6 +42,11 @@ final class Drive: XCTestCase {
                 }
                 walk(web, inLink: false)
                 try lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
+            case "top":
+                let text = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", argument)).firstMatch
+                print("DRIVE top \(argument) \(text.frame.minY)")
+            case "screenshot":
+                try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: argument))
             default:
                 XCTFail("unknown step: \(step)")
             }

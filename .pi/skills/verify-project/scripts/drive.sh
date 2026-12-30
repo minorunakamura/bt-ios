@@ -12,6 +12,8 @@
 #   sleep <s>
 #   page <file>          write the web view's texts and links as VoiceOver sees them, one per line
 #   view <file>          the same, only for what is on the screen; prints the time
+#   top <text>           print how far below the top of the screen the web view's first text starting with <text> is
+#   screenshot <file>    save the screen as PNG
 set -eu
 udid=$1 build=$2
 shift 2
