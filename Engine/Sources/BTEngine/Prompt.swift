@@ -22,8 +22,8 @@ public struct GlossaryEntry: Equatable, Sendable, Codable {
     }
 }
 
-// What the page script sends with a paragraph: the page description and the neighbouring source paragraphs.
-public struct PageContext: Equatable, Sendable, Codable {
+// What a paragraph is translated with: the page description and the neighbouring source paragraphs.
+public struct PageContext: Equatable, Sendable {
     public var title: String
     public var description: String
     public var previous: String

@@ -1,0 +1,51 @@
+# The Xcode project is generated: xcodegen generate (BT.xcodeproj is not committed).
+name: BT
+options:
+  deploymentTarget:
+    iOS: "26.0"
+packages:
+  Engine:
+    path: Engine
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  BT:
+    type: application
+    platform: iOS
+    sources: [App]
+    scheme:
+      testTargets: [BTUITests]
+    dependencies:
+      - package: Engine
+        products: [BTEngine, BTWeb]
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: BT
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # A browser: pages may be plain http.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.minorunakamura.bt
+      configs:
+        Release:
+          EXCLUDED_SOURCE_FILE_NAMES: check-article*
+  BTUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+      - path: App/Debug/check-article.jsonl
+        buildPhase: resources
+    dependencies:
+      - target: BT
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.minorunakamura.bt.uitests

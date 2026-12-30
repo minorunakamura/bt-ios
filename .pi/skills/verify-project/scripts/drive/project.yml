@@ -1,0 +1,17 @@
+# A UI test bundle that operates the installed app from the command line. ../drive.sh generates and runs it.
+name: Drive
+options:
+  deploymentTarget:
+    iOS: "26.0"
+targets:
+  Drive:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [Drive.swift]
+    scheme: {testTargets: [Drive]}
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.minorunakamura.bt.drive
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
