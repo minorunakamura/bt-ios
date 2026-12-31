@@ -1,10 +1,10 @@
 # Feature Map
 
-対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
+対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
 
 対象外: 本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
 
-変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜11 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
+変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜11 は端末ごとに行い、5、6、12、13 は端末によらず 1 回行う（12 の UI テストだけは OS ごと）。通しで実行するときの順番も SKILL.md にある。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
 ## 1. 確認用の記事の翻訳と復元
 
@@ -446,3 +446,78 @@ grep -cE '…$|翻訳できませんでした|［訳］' "$RUN/background-$OS.tx
 - `return` のあと、取り消した 4 つの段落がもう一度 `start` になる。`state` は `翻訳中 enabled`。
 - 最後は `完了`。`load` は 1、`cancel` は 4、`start` は `finish` より 4 多い。
 - `background` は 1 の `article-translated` と同じ内容で、最後の `grep -c` は 0（途中の文字も失敗の印も残らない）。
+
+## 12. クローン直後からの README の手順
+
+Git に入るファイル（管理対象と、ignore されていない未追跡。未コミットの変更も含む）だけを新しいフォルダに写し、README の手順だけでビルドとテストをする。作業フォルダの `.llama.cpp`、`Engine/llama.xcframework`、`Engine/.build` は使わない。空きが 6GB ほどと、インターネット接続が要る。UI テストはアプリを端末に入れるので、先に SKILL.md の「準備」で `$APP` が入っていないことを確かめる。
+
+```sh
+CLEAN="${BUILD:?}/clean"
+mkdir "$CLEAN"
+git ls-files -z --cached --others --exclude-standard | tar -cf - --null -T - | tar -xf - -C "$CLEAN"
+git -C "$CLEAN" init -q && git -C "$CLEAN" add -A
+ls -A "$CLEAN" "$CLEAN/Engine"
+```
+
+`RUN` は相対パスなので、移る前にルートで `RUN="$PWD/$RUN"` として絶対パスにする（ほかの節は `$PWD/$RUN` と書くので、12 が終わったら元の値に戻す）。`$CLEAN` に移り、README の「ビルドとテスト」のコマンドを、書いてある順に、書いてあるまま実行する。画面を開くだけの `open` は省く。`OS=` と `name=` は、README の説明のとおり、使う端末に合わせる。出力を `$RUN` の `readme-build-llama.txt`、`readme-swift-test.txt`、`readme-ui-$OS.txt` に残し、それぞれの終了コードを記録する。
+
+終わったら、リポジトリのルートに戻って調べる（この Mac だけの ignore の設定は使わない）:
+
+```sh
+CLEAN="${BUILD:?}/clean"
+git -C "$CLEAN" -c core.excludesFile=/dev/null status --short | grep -v '^A  ' || echo 生成物は出ない
+git -C "$CLEAN" -c core.excludesFile=/dev/null status --short --ignored | grep '^!!'
+grep -E 'Test run with|Executed .* tests|TEST (SUCCEEDED|FAILED)' "$RUN"/readme-*.txt
+```
+
+期待:
+
+- 写した直後の `ls` に、`.llama.cpp`、`BT.xcodeproj`、`llama.xcframework`、`.build` が無い。
+- README のコマンドがすべて終了コード 0。`swift test` と、iOS 26 と 27 の UI テストに失敗が無い。README に無い操作が要ったら不一致。
+- `生成物は出ない` が出る。`!!` の行に `BT.xcodeproj/`、`Engine/llama.xcframework/`、`.llama.cpp/` がある（作られていて、管理外になっている）。
+
+片付け。UI テストが入れたものは、使った端末ごとに消す（`$APP` が先に入っていなかったときだけ）:
+
+```sh
+xcrun simctl uninstall "$UDID" "$APP"
+xcrun simctl uninstall "$UDID" "$APP.uitests.xctrunner"
+```
+
+ビルドは Xcode の DerivedData にも出力を作る。そこには利用者のものもあるので、`$CLEAN` の中のプロジェクトの分だけを一覧にし、どの行も `$CLEAN` の下であることを読んで確かめる:
+
+```sh
+CLEAN="${BUILD:?}/clean"
+for info in ~/Library/Developer/Xcode/DerivedData/*/info.plist; do
+    workspace=$(plutil -extract WorkspacePath raw "$info") || continue
+    case "$workspace" in
+        "$CLEAN"/* | "/private$CLEAN"/*) printf '%s\t%s\n' "$(dirname "$info")" "$workspace" ;;
+    esac
+done | tee "$BUILD/derived-data.txt"
+```
+
+一覧のものと `$CLEAN` を消す:
+
+```sh
+CLEAN="${BUILD:?}/clean"
+cut -f 1 "$BUILD/derived-data.txt" | while IFS= read -r folder; do rm -rf "$folder"; done
+rm -rf "$CLEAN"
+```
+
+## 13. 公開するファイルの中身
+
+今のファイル（未コミットの変更も含む）と、これまでのコミットの両方を調べる。
+
+```sh
+PRIVATE='[0-9A-Fa-f]{8}-([0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}|[0-9A-Fa-f]{8}-[0-9A-Fa-f]{16}|/Users/[A-Za-z]|(^|[^A-Za-z0-9_])[A-Z0-9]{10}([^A-Za-z0-9_]|$)'
+printf '%s\n' "$UDID" "/Users/$USER" "$(printf 'A%.0s' 1 2 3 4 5 6 7 8 9 10)" | grep -cE "$PRIVATE"
+git ls-files --cached --others --exclude-standard | tee "$RUN/public-files.txt"
+{ echo == 今のファイル; git ls-files -z --cached --others --exclude-standard | xargs -0 grep -nIoE "$PRIVATE" /dev/null
+    echo == これまでのコミット; git log --all -p --format='%H%n%B' | grep -vE '^[0-9a-f]{40}$' | grep -oE "$PRIVATE" | sort | uniq -c; } | tee "$RUN/public-private.txt"
+git log --all --name-only --format= | sort -u | grep -vxFf "$RUN/public-files.txt" || echo 消したファイルは無い
+```
+
+期待:
+
+- 最初の数は 3（端末の UDID、個人のパス、チーム ID の形をどれも見つけられる）。
+- `今のファイル` にも `これまでのコミット` にも、UDID、個人のパス、チーム ID が無い。チーム ID と同じ形（大文字と数字の 10 文字）の普通の語は出てよい（いまは `BEGINSWITH` と `PARAGRAPHS`）。ほかの語が出たら、前後を読んで判断し、記録に書く。
+- `public-files.txt` と、過去にあって消したファイルのうち、文書は `README.md`、確認用の記事と出典（`App/Debug/check-article.*`）、この検証 Skill だけ。どれも開いて読み、設計の議論、実装計画、ライセンスの読み、審査の見込みが無い。

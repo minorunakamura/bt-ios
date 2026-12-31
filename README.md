@@ -5,11 +5,13 @@
 ## 必要なもの
 
 - macOS 26 以降の Mac
-- Xcode 26 以降
+- Xcode 26 以降（iOS 27 の Simulator で動かすには Xcode 27。確認は 27.3 で行った）
 - CMake（`brew install cmake`）
 - XcodeGen（`brew install xcodegen`）
 
 ## ビルドとテスト
+
+この README のコマンドは、どれもリポジトリのルートで実行します。
 
 最初に [llama.cpp](https://github.com/ggml-org/llama.cpp) の XCFramework を作ります。
 
@@ -17,7 +19,7 @@
 scripts/build-llama.sh
 ```
 
-llama.cpp のソース（タグ `b13729`）を `.llama.cpp/` に取得し、公式のスクリプトでビルドして `Engine/llama.xcframework` に置きます。約 3 分かかります。どちらも Git の管理外です。
+llama.cpp のソース（タグ `b13729`）を `.llama.cpp/` に取得し、公式のスクリプトでビルドして `Engine/llama.xcframework` に置きます。3〜4 分かかります。どちらも Git の管理外です。
 
 Xcode のプロジェクトを生成します。`BT.xcodeproj` は Git の管理外なので、`project.yml` を変えたら生成し直します。
 
@@ -26,21 +28,26 @@ xcodegen generate
 open BT.xcodeproj
 ```
 
+Xcode で `BT` のスキームと Simulator を選んで実行すると、アプリが Simulator に入って起動します。
+
 エンジンのテストは Mac で動きます。モデルは要りません。
 
 ```sh
-cd Engine && swift test
+(cd Engine && swift test)
 ```
 
-UI テストは Simulator で動きます。偽のエンジンを使うので、これもモデルは要りません。
+UI テストは Simulator で動きます。偽のエンジンを使うので、これもモデルは要りません。対応している iOS 26 と 27 の両方で、`OS=` に版を指定して実行します。
 
 ```sh
-xcodebuild test -project BT.xcodeproj -scheme BT -destination 'platform=iOS Simulator,name=iPhone 17'
+xcodebuild test -project BT.xcodeproj -scheme BT -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.5'
+xcodebuild test -project BT.xcodeproj -scheme BT -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.3'
 ```
+
+`name=` と `OS=` は、`xcrun simctl list devices available` に出る端末の名前と版（`26.5` のように小数点の後ろまで）に合わせます。`OS=` を付けないと、入っている中で最も新しい版だけで動きます。iOS 26 か 27 の Simulator が無いときは、Xcode の設定の Components で追加します。
 
 ## 開発用の起動引数
 
-開発用（Debug）のビルドだけで使えます。Xcode ではスキームの Arguments に、コマンドでは起動するときに付けます。
+開発用（Debug）のビルドだけで使えます。Xcode ではスキームの Arguments に、コマンドでは、アプリを Simulator に入れてから、起動するときに付けます。起動中のアプリには効かないので、下のように終了させて起動し直します。
 
 | 引数 | 意味 |
 | --- | --- |
@@ -55,7 +62,7 @@ xcodebuild test -project BT.xcodeproj -scheme BT -destination 'platform=iOS Simu
 | `-engine record` | 本物のエンジンを使い、送った文と返ってきた訳を書き出す（下の「訳を録る」） |
 
 ```sh
-xcrun simctl launch booted io.github.minorunakamura.bt -checkArticle YES -engine fake -fakeDelay 20
+xcrun simctl launch --terminate-running-process booted io.github.minorunakamura.bt -checkArticle YES -engine fake -fakeDelay 20
 ```
 
 偽のエンジンは、生成の開始（`start`）、終了（`finish`）、中断（`cancel`）、計算の失敗（`fail`。`start` は出ない）と、エンジンの読み込み（`load`。最初に訳すときに 1 回、失敗やメモリ警告のあとの読み込み直しごとに 1 回）をログに出します。
@@ -69,7 +76,7 @@ xcrun simctl spawn booted log stream --predicate 'subsystem == "io.github.minoru
 [pfnet/plamo-3-translate-0.8b-GGUF](https://huggingface.co/pfnet/plamo-3-translate-0.8b-GGUF) の `plamo-3-translate-0.8b-Q4_K_M.gguf` を取得して、Mac で訳せることを確かめます。
 
 ```sh
-cd Engine && swift run bt-smoke <model.gguf>
+(cd Engine && swift run bt-smoke <model.gguf の絶対パス>)
 ```
 
 アプリでは、データ領域の `Library/Application Support/Models/` にある `.gguf` を使います。Simulator には、アプリを入れてから次のように置きます。
@@ -91,7 +98,7 @@ cp <model.gguf> "$data/Library/Application Support/Models/"
 2. `-checkArticle YES -engine record` で起動し、翻訳ボタンを押して完了まで待ちます（CPU で計算するので 15〜20 分かかります）。
 
    ```sh
-   xcrun simctl launch booted io.github.minorunakamura.bt -checkArticle YES -engine record
+   xcrun simctl launch --terminate-running-process booted io.github.minorunakamura.bt -checkArticle YES -engine record
    ```
 
 3. アプリのデータ領域に書き出された `Library/Application Support/recorded.jsonl` で `App/Debug/check-article.jsonl` を置き換えます。
