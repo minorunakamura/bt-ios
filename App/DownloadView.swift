@@ -4,11 +4,11 @@ import SwiftUI
 // The consent to the model's license and its download. There is no way past it without a model.
 struct DownloadView: View {
     @State private var model = TranslationModel.small
-    // nil: none was started.
-    @State private var download = pausedDownloads().first
     // What kept the download from starting. It stays while the alert goes away.
     @State private var obstacle: ModelDownload.Obstacle?
     @State private var isBlocked = false
+
+    private var download: ModelDownload? { AppEngine.shared.download }
 
     var body: some View {
         ScrollView {
@@ -16,7 +16,9 @@ struct DownloadView: View {
                 Text("翻訳モデルの取得")
                     .font(.title.bold())
                     .accessibilityAddTraits(.isHeader)
-                if let download, download.state != .notDownloaded {
+                if !AppEngine.shared.hasLookedForDownload {
+                    ProgressView().frame(maxWidth: .infinity)
+                } else if let download, download.state != .notDownloaded {
                     DownloadProgress(download: download, go: go)
                 } else {
                     choice
@@ -26,7 +28,7 @@ struct DownloadView: View {
             .frame(maxWidth: 560)
             .frame(maxWidth: .infinity)
         }
-        .onChange(of: download?.state) { if $1 == .downloaded { AppEngine.shared.modelDownloaded() } }
+        .onChange(of: download?.state, initial: true) { if $1 == .downloaded { AppEngine.shared.modelDownloaded() } }
         // So that it is known by the time a download starts.
         .task { _ = currentIsExpensive() }
         .alert(
@@ -74,14 +76,13 @@ struct DownloadView: View {
         LicenseText()
         Link("公式のページで読む", destination: URL(string: "https://plamo.preferredai.jp/info/plamo-community-license-ja")!)
         Button {
-            download = modelDownload(model)
+            AppEngine.shared.download = modelDownload(model)
             go()
         } label: {
             Text("ライセンスに同意して取得").frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
         .controlSize(.large)
-        .disabled(modelTransfer == nil)
     }
 
     private func row(_ option: TranslationModel, _ description: String) -> some View {

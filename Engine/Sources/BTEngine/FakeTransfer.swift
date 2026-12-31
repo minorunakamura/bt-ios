@@ -72,6 +72,12 @@ public final class FakeTransfer: ModelTransfer {
 
     public func stop(_ model: TranslationModel) { running[model.name]?.cancel() }
 
+    // It ends with the app.
+    public func reconnect(_ model: TranslationModel, report: @escaping @MainActor (TransferEvent) -> Void) -> EarlierTransfer? { nil }
+
+    // There are no bytes.
+    public func discard(_ resumeData: Data) {}
+
     private func fails() -> Bool {
         guard failures > 0 else { return false }
         failures -= 1

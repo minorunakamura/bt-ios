@@ -11,6 +11,24 @@ public protocol ModelTransfer {
         report: @escaping @MainActor (TransferEvent) -> Void)
     // Ends with .stopped, unless another last event comes first.
     func stop(_ model: TranslationModel)
+    // Takes over what an earlier launch started. nil: there is nothing.
+    func reconnect(_ model: TranslationModel, report: @escaping @MainActor (TransferEvent) -> Void) -> EarlierTransfer?
+    // Deletes the bytes the resume data goes on from.
+    func discard(_ resumeData: Data)
+}
+
+// A transfer that went on without the app.
+public struct EarlierTransfer: Sendable {
+    let received: Int64
+    let allowsExpensive: Bool
+    // nil: it still runs, and its events are reported.
+    let last: TransferEvent?
+
+    public init(received: Int64, allowsExpensive: Bool, last: TransferEvent?) {
+        self.received = received
+        self.allowsExpensive = allowsExpensive
+        self.last = last
+    }
 }
 
 // The last event of a transfer is .finished, .stopped, .failed or .rejected.
@@ -25,6 +43,15 @@ public enum TransferEvent: Sendable {
     case failed(any Error, resumeData: Data?)
     // The server answered with an error, or the resume data is of no use (nil).
     case rejected(status: Int?)
+}
+
+// Not in the device's backups: a model is large and can be downloaded again.
+public func makeModelFolder(_ folder: URL) throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    var folder = folder
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try folder.setResourceValues(values)
 }
 
 // The download of one model, from the start to the file in its folder.
@@ -85,6 +112,13 @@ public final class ModelDownload {
         partial = (try? Data(contentsOf: partialFile)).flatMap { try? JSONDecoder().decode(Partial.self, from: $0) }
         allowsExpensive = partial?.allowsExpensive ?? false
         if let partial { state = .paused(received: partial.received) }
+        // Before the stopped one: what it was resumed from is still there.
+        if let earlier = transfer.reconnect(model, report: { self.receive($0) }) {
+            allowsExpensive = earlier.allowsExpensive
+            // A resumed one counts from 0 until the server answers.
+            state = .downloading(received: max(earlier.received, partial?.received ?? 0))
+            if let last = earlier.last { receive(last) }
+        }
     }
 
     // In bytes, what a start or a resume would fetch.
@@ -136,6 +170,7 @@ public final class ModelDownload {
     public func discard() {
         switch state {
         case .paused, .failed:
+            if let partial { transfer.discard(partial.resumeData) }
             keep(nil)
             allowsExpensive = false
             state = .notDownloaded
@@ -169,7 +204,7 @@ public final class ModelDownload {
     private func save() {
         try? FileManager.default.removeItem(at: partialFile)
         guard let partial else { return }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? makeModelFolder(folder)
         try? JSONEncoder().encode(partial).write(to: partialFile)
     }
 
@@ -179,7 +214,7 @@ public final class ModelDownload {
             return fail(.corruptFile, resumeData: nil)
         }
         do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try makeModelFolder(folder)
             try FileManager.default.moveItem(at: file, to: folder.appending(path: model.url.lastPathComponent))
             state = .downloaded
         } catch {

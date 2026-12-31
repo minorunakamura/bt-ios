@@ -1,10 +1,10 @@
 # Feature Map
 
-対象: 初回の紹介とモデルの取得の画面（偽の取得。中止と再開、失敗と再試行、空き容量と通信の確認を含む）、偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
+対象: Hugging Face からの本物の取得、初回の紹介とモデルの取得の画面（偽の取得。中止と再開、失敗と再試行、空き容量と通信の確認を含む）、偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
 
-対象外: 本物の取得（まだ無い）、本物の通信の失敗と、本物の通信量のかかる接続、本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
+対象外: 2B の本物の取得、本物の通信の失敗と、本物の通信量のかかる接続、本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
 
-変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜11 は端末ごとに行い、5、6、12、13 は端末によらず 1 回行う（12 の UI テストだけは OS ごと）。通しで実行するときの順番も SKILL.md にある。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
+変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4、7〜11、14 は端末ごとに行い、5、6、12、13 は端末によらず 1 回行う（12 の UI テストだけは OS ごと）。通しで実行するときの順番も SKILL.md にある。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
 ## 1. 確認用の記事の翻訳と復元
 
@@ -112,7 +112,7 @@ grep -l '翻訳 ' "$RUN"/intro-[123]-$OS.txt "$RUN"/download-$OS.txt || echo ブ
 期待:
 
 - 紹介は「英語のページを、日本語で読む」「翻訳は端末の中で」「原文も確かめられる」の順で、どれにも `次へ` と `スキップ` がある。3 枚目の次が取得の画面。
-- 取得の画面の `button` は、`0.8B, 0.57GB, …` が `selected enabled`、`2B, 1.8GB, …` が `enabled`（`selected` が無い）、`ライセンスに同意して取得` が `disabled`（本物の取得はまだ無い）。`公式のページで読む` もある（iOS 26 では `button`、27 では `link` と出る）。
+- 取得の画面の `button` は、`0.8B, 0.57GB, …` が `selected enabled`、`2B, 1.8GB, …` が `enabled`（`selected` が無い）、`ライセンスに同意して取得` も `enabled`（押すと本物の取得が始まるので、ここでは押さない。取得は 14）。`公式のページで読む` もある（iOS 26 では `button`、27 では `link` と出る）。
 - `全文がある`、`紹介は出ない`（起動し直すと、すぐ取得の画面）、`ブラウザは出ない` が出る。
 - スクリーンショットで、文字やボタンが重ならず、切れていない。
 
@@ -281,7 +281,7 @@ xcodebuild build -quiet -project BT.xcodeproj -scheme BT -configuration Release 
 for configuration in Release Debug; do
     echo "== $configuration"
     (cd "$BUILD/app/Build/Products/$configuration-iphonesimulator/BT.app" && find . -name 'check-article*' &&
-        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|lowPower|FakeTransfer|fakeDownload|FakeModels|FakeConnection|fakeExpensive|fakeFreeSpace|7bca3f2943e2|a8e85c7382c1|resetModels|［訳］' .)
+        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|resetsModels|discardAll|fakeDelay|fakeFail|fakeMismatch|lowPower|FakeTransfer|fakeDownload|FakeModels|FakeConnection|fakeExpensive|fakeFreeSpace|7bca3f2943e2|a8e85c7382c1|resetModels|［訳］' .)
 done | tee "$RUN/release-contents.txt"
 { git ls-files; find "$BUILD"/app/Build/Products/{Release,Debug}-iphonesimulator/BT.app -type f; } > "$BUILD/files.txt"
 wc -l < "$BUILD/files.txt"; grep -i '\.gguf$' "$BUILD/files.txt" || echo モデルは入っていない
@@ -687,3 +687,149 @@ git log --all --name-only --format= | sort -u | grep -vxFf "$RUN/public-files.tx
 - 最初の数は 3（端末の UDID、個人のパス、チーム ID の形をどれも見つけられる）。
 - `今のファイル` にも `これまでのコミット` にも、UDID、個人のパス、チーム ID が無い。チーム ID と同じ形（大文字と数字の 10 文字）の普通の語は出てよい（いまは `BEGINSWITH` と `PARAGRAPHS`）。ほかの語が出たら、前後を読んで判断し、記録に書く。
 - `public-files.txt` と、過去にあって消したファイルのうち、文書は `README.md`、確認用の記事と出典（`App/Debug/check-article.*`）、同梱するライセンスの本文と取得元（`App/License/plamo-community-license-ja.*`）、この検証 Skill だけ。どれも開いて読み、設計の議論、実装計画、ライセンスの読み、審査の見込みが無い。
+
+## 14. 本物の取得
+
+Hugging Face から 0.8B を取得し、中止と再開、ホーム画面への往復、アプリの終了と起動し直しをはさんで最後まで取り、短いページを訳す。端末ごとに 0.57GB を通信し、同じだけ空きを使う。途中で `-fakeExpensive YES` を付けるのは、通信量のかかる接続の確認を出すため（本物の接続は変わらないので、取得は進む）。Mac 自体が通信量のかかる接続（テザリングなど）のときは行わない。
+
+最初に `-resetModels YES` で初回の状態にする。置いてある本物のモデルを消すので、自分が入れたアプリだけで行う。取得が動いている間にアプリをアンインストールしたり、端末を止めたりしない（やめるときは「中止」を押してから）。
+
+続けて行う（間を空けると、途中を確かめる前に取得が終わる）。この節のほかの手順も、ここで決める変数と関数を使う:
+
+```sh
+real() { xcrun simctl launch --terminate-running-process "$UDID" $APP "$@"; }
+DATA="$(xcrun simctl get_app_container "$UDID" $APP data)"; MODELS="$DATA/Library/Application Support/Models"
+NOW="$PWD/$RUN/real"
+MODEL=~/.local/share/models/plamo/plamo-3-translate-0.8b-Q4_K_M.gguf
+left() { ls "$MODELS" "$DATA/tmp" | grep -E 'gguf|unchecked|CFNetworkDownload' || echo 何も残っていない; }
+{
+    real -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "sleep 1" "screen $NOW-0-choice-$OS.txt"
+    real
+    $DRIVE "$UDID" "$BUILD/drive" "press ライセンスに同意して取得" "sleep 8" "screen $NOW-1-going-$OS.txt" "screenshot $NOW-1-going-$OS.png" \
+        "press 中止" "sleep 2" "screen $NOW-2-stopped-$OS.txt" "sleep 3" "screen $NOW-3-still-$OS.txt" \
+        "press 再開" "sleep 4" "screen $NOW-4-resumed-$OS.txt" home "sleep 6" return "sleep 1" "screen $NOW-5-back-$OS.txt"
+    xcrun simctl terminate "$UDID" $APP; sleep 3
+    real -fakeExpensive YES
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $NOW-6-relaunched-$OS.txt" quit
+    sleep 3
+    real -fakeExpensive YES
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $NOW-7-quit-$OS.txt" "press 再開" "sleep 1" "screen $NOW-8-asked-$OS.txt" \
+        "press 取得する" "sleep 4" "screen $NOW-9-allowed-$OS.txt"
+    echo "== 取得中"; ls "$MODELS"
+    real -fakeExpensive YES
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $NOW-10-relaunched-$OS.txt" "sleep 5" "screen $NOW-11-later-$OS.txt" \
+        "wait オフ 1200" "sleep 2" state "screenshot $NOW-12-browser-$OS.png"
+    echo "== 終わった"; ls "$MODELS"; ls "$DATA/tmp" | grep CFNetworkDownload || echo 途中のファイルは残っていない
+} | tee "$RUN/real-download-$OS.txt"
+for file in "$NOW"-[0-9]-*-"$OS".txt "$NOW"-1[01]-*-"$OS".txt; do
+    echo "== $(basename "$file")"; grep -E '^button|待って|通信量|取得します|取得して|止まって|できません|MB' "$file"; echo
+done
+```
+
+ファイルと、最初の翻訳:
+
+```sh
+{
+    stat -f '%z' "$MODELS"/*.gguf; shasum -a 256 "$MODELS"/*.gguf | cut -d ' ' -f 1
+    xattr -p com.apple.metadata:com_apple_backup_excludeItem "$MODELS" | plutil -p -
+} | tee "$RUN/real-file-$OS.txt"
+/usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory .pi/skills/verify-project/scripts > "$BUILD/server.log" 2>&1 & SERVER=$!
+$DRIVE "$UDID" "$BUILD/drive" "open http://127.0.0.1:8765/short.html" "sleep 3" translate "wait 完了 180" \
+    "page $NOW-13-translated-$OS.txt" "screenshot $NOW-13-translated-$OS.png" state | tee -a "$RUN/drive-$OS.txt"
+kill "$SERVER"
+real
+$DRIVE "$UDID" "$BUILD/drive" "sleep 2" state | tee -a "$RUN/drive-$OS.txt"
+cat "$NOW-13-translated-$OS.txt"
+```
+
+期待:
+
+- `0-choice`: `ライセンスに同意して取得` が `enabled`。
+- `1-going`: `0.8B を取得しています。`、0 より大きい量と全体（`573MB`）、`中止`。`2-stopped` と `3-still` は同じ内容で、`0.8B の取得は止まっています。` と `再開`、量は 0 より大きい。
+- `4-resumed` の量は `3-still` より大きく（続きから）、`5-back` の量は `4-resumed` より大きい（背面でも進んだ）。`5-back` では、終わってブラウザに切り替わっていてもよい。
+- `6-relaunched`: 起動し直すと、押さなくても取得中で、量は `5-back` より大きい。Wi-Fi で始めた取得なので `Wi-Fi につながるのを待っています。` が付く。
+- `7-quit`: アプリスイッチャーで終了すると取得は止まる。失敗ではなく `0.8B の取得は止まっています。` で、量は `6-relaunched` 以上。`8-asked` は `通信量のかかる接続です` の確認。
+- `9-allowed`: 量は `7-quit` より大きい（許可しても 0 に戻らない）。`10-relaunched`: 取得中で、量は `9-allowed` より大きく、`Wi-Fi につながるのを待っています。` が無い（許可は OS の取得から読むので、OS に伝わっている）。`11-later` の量はさらに大きい（起動し直しても表示が進む）。
+- `取得中` の `ls` は `.gguf.partial` 1 つだけ。終わると `state` は `オフ disabled`（ブラウザで、ページが無い）。`終わった` の `ls` は `plamo-3-translate-0.8b-Q4_K_M.gguf` 1 つだけで、`途中のファイルは残っていない` が出る。
+- サイズは `573126848`、SHA-256 は `70891ec70dc7ab4205745a38307867c2881b99239f20327927633abfe4bc9ec6`。`plutil` は `"com.apple.MobileBackup"`（バックアップから除く印。フォルダに付け、中のファイルに効く）。
+- `13-translated` は見出しと 6 段落がすべて日本語で、`翻訳できませんでした` が無い。起動し直した `state` も `オフ disabled`（最初からブラウザ）。
+- どの画面とスクリーンショットにも、通知の許可を求める表示が無い。
+
+途中で取得が終わって確かめられなかった項目は、最初からやり直すか、未確認と記録する。
+
+取得を途中でやめると何も残らないこと。中止したあとに選び直すときと、取得が動いている間に `-resetModels YES` で起動し直したとき（最後まで取ったあとに行う。モデルも消える）。
+
+```sh
+{
+    real -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press ライセンスに同意して取得" "sleep 5" "press 中止" "sleep 2"
+    echo "== 中止した"; left
+    $DRIVE "$UDID" "$BUILD/drive" "press 取得をやめて" "sleep 2" "screen $NOW-14-discarded-$OS.txt"
+    echo "== 選び直した"; left
+    $DRIVE "$UDID" "$BUILD/drive" "press ライセンスに同意して取得" "sleep 5" "screen $NOW-15-again-$OS.txt"
+    real -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "sleep 5" "screen $NOW-16-reset-$OS.txt"
+    echo "== 消した"; left
+} | tee "$RUN/real-discard-$OS.txt"
+grep -hE '^button|取得して|MB' "$NOW"-1[4-6]-*-"$OS".txt
+```
+
+期待: `中止した` は `.gguf.partial` と `CFNetworkDownload_….tmp` が 1 つずつ。`選び直した` と `消した` は `何も残っていない`。`14-discarded` と `16-reset` は選択の画面、`15-again` は取得中。
+
+確認の途中でアプリが終わったときの引き継ぎ。取り終えて確認する前のファイル（`Models/0.8B.unchecked`）を、手元のモデルの写しと、壊れたファイルで代わりに置く。通信はしない（写しは最後に消す）。モデルが無く、紹介は見た状態（上の手順の終わりの状態）から始める:
+
+```sh
+{
+    xcrun simctl terminate "$UDID" $APP
+    mkdir -p "$MODELS"; echo broken > "$MODELS/0.8B.unchecked"
+    real
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $NOW-17-broken-$OS.txt"
+    echo "== 壊れていた"; left
+    xcrun simctl terminate "$UDID" $APP
+    cp "$MODEL" "$MODELS/0.8B.unchecked"
+    real
+    $DRIVE "$UDID" "$BUILD/drive" "wait オフ 30" state
+    echo "== 確認が通った"; left
+    real -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $NOW-18-reset-$OS.txt"
+    echo "== 消した"; left
+} | tee "$RUN/real-unchecked-$OS.txt"
+grep -hE '^button|できません|壊れて|MB' "$NOW"-1[78]-*-"$OS".txt
+```
+
+期待: `壊れていた` は `何も残っていない` で、`17-broken` は `取得したファイルが壊れていました。…` と `再試行`。`確認が通った` は `.gguf` 1 つだけで、`state` は `オフ disabled`。`消した` は `何も残っていない` で、`18-reset` は紹介の 1 枚目。
+
+アプリが動いていない間に取得が終わったときの引き継ぎ（さらに 0.57GB を通信する。OS はどちらか 1 つでよい）。取得中にアプリを終了し、起動しないまま、OS がアプリを背面で起動してモデルを置くのを待つ:
+
+```sh
+{
+    real -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press ライセンスに同意して取得" "sleep 5" "screen $NOW-19-going-$OS.txt"
+    xcrun simctl terminate "$UDID" $APP; date "+終了した %H:%M:%S"
+    for second in $(seq 1200); do [ -e "$MODELS/$(basename "$MODEL")" ] && break; sleep 1; done
+    date "+置かれた %H:%M:%S"; left; xcrun simctl spawn "$UDID" launchctl list | grep "UIKitApplication:$APP\["
+    xcrun simctl launch "$UDID" $APP
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" state
+} | tee "$RUN/real-background-$OS.txt"
+```
+
+期待: `置かれた` のあと、`.gguf` 1 つだけがあり、起動していないのにアプリのプロセスがある（1 列目が番号）。開くと `state` は `オフ disabled`（最初からブラウザ）。
+
+アプリが持つ値を Hugging Face の API と照合する（端末によらず 1 回）:
+
+```sh
+swift=Engine/Sources/BTEngine/TranslationModel.swift
+grep -oE 'https://huggingface.co/[^"]+' $swift | while IFS= read -r url; do
+    rest=${url#https://huggingface.co/}; repository=${rest%%/resolve/*}; rest=${rest#*/resolve/}; revision=${rest%%/*} file=${rest#*/}
+    curl -fsS "https://huggingface.co/api/models/$repository/tree/$revision" | jq -r --arg file "$file" '.[] | select(.path == $file) | "\(.size) \(.lfs.oid)"' |
+        while read -r size sha256; do
+            echo "$file $size $sha256"
+            grep -A 2 -F "$url" $swift | tr -d _ | grep -cE "size: $size,|sha256: \"$sha256\""
+        done
+done | tee "$RUN/hugging-face.txt"
+```
+
+期待: 0.8B と 2B の 2 組が出て、どちらも次の行の数が `2`（サイズと SHA-256 がアプリの値と同じ）。`curl` は、固定したリビジョンにそのファイルがあることも確かめている。
+
+未確認: 本物の通信の失敗、通信量のかかる接続で待つことと進むこと、端末やアプリを長く離れたあとの再開。

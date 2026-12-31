@@ -39,6 +39,21 @@ final class Drive: XCTestCase {
             case "return":
                 printTime("return")
                 app.activate()
+            case "quit":
+                let home = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+                home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.999)).press(
+                    forDuration: 0.1, thenDragTo: home.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                    withVelocity: .slow, thenHoldForDuration: 1)
+                let card = home.otherElements.matching(
+                    NSPredicate(format: "identifier BEGINSWITH 'card:io.github.minorunakamura.bt:'")).firstMatch
+                XCTAssertTrue(card.waitForExistence(timeout: 5))
+                Thread.sleep(forTimeInterval: 1)
+                // Its left part: the right one can be off the screen.
+                card.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: 0.6)).press(
+                    forDuration: 0.05, thenDragTo: card.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: -0.3)),
+                    withVelocity: .fast, thenHoldForDuration: 0)
+                XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+                printTime("quit")
             case "sleep":
                 Thread.sleep(forTimeInterval: TimeInterval(argument)!)
             case "page", "view":

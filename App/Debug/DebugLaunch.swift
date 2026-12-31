@@ -45,11 +45,15 @@ enum DebugLaunch {
             failures: times("fakeDownloadFailTimes"), isExpensive: currentIsExpensive, reachedHalf: connection.reachedHalf)
     }
 
+    static var resetsModels: Bool { UserDefaults.standard.bool(forKey: "resetModels") }
+
     // Deletes the models and the stopped downloads in the folder this launch uses, and that the introduction was seen.
     @MainActor static func resetModels() {
-        guard UserDefaults.standard.bool(forKey: "resetModels") else { return }
-        while let model = installedModel() { try! FileManager.default.removeItem(at: model) }
-        pausedDownloads().forEach { $0.discard() }
+        guard resetsModels else { return }
+        let files = (try? FileManager.default.contentsOfDirectory(at: modelFolder, includingPropertiesForKeys: nil)) ?? []
+        // The stopped downloads need their files to delete what has come.
+        for file in files where file.pathExtension != "partial" { try! FileManager.default.removeItem(at: file) }
+        startedDownloads().forEach { $0.discard() }
         UserDefaults.standard.removeObject(forKey: introductionSeenKey)
     }
 
