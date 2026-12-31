@@ -1,6 +1,6 @@
 #if DEBUG
 import BTEngine
-import Foundation
+import UIKit
 import os
 
 // What the launch arguments of a debug build ask for (README). UserDefaults reads "-name value" arguments.
@@ -26,10 +26,23 @@ enum DebugLaunch {
         UserDefaults.standard.object(forKey: "lowPower") == nil ? nil : UserDefaults.standard.bool(forKey: "lowPower")
     }
 
-    static var isDownloadFake: Bool { UserDefaults.standard.string(forKey: "fakeDownload") == "success" }
+    // nil: the real one.
+    static var freeSpace: Int64? {
+        UserDefaults.standard.object(forKey: "fakeFreeSpace") == nil
+            ? nil : Int64(UserDefaults.standard.integer(forKey: "fakeFreeSpace")) * 1_000_000
+    }
+
+    @MainActor static let connection = FakeConnection(UserDefaults.standard.string(forKey: "fakeExpensive"))
+
+    // With any value: a misspelled one must not lead to the real models, which resetModels() deletes.
+    static var isDownloadFake: Bool { ProcessInfo.processInfo.arguments.contains("-fakeDownload") }
 
     @MainActor static var transfer: FakeTransfer {
-        FakeTransfer(duration: .milliseconds(UserDefaults.standard.integer(forKey: "fakeDownloadTime")))
+        let value = UserDefaults.standard.string(forKey: "fakeDownload") ?? ""
+        guard let result = FakeTransfer.Result(rawValue: value) else { fatalError("unknown -fakeDownload: \(value)") }
+        return FakeTransfer(
+            duration: .milliseconds(UserDefaults.standard.integer(forKey: "fakeDownloadTime")), result: result,
+            failures: times("fakeDownloadFailTimes"), isExpensive: currentIsExpensive, reachedHalf: connection.reachedHalf)
     }
 
     // Deletes the models and the stopped downloads in the folder this launch uses, and that the introduction was seen.
@@ -72,15 +85,42 @@ enum DebugLaunch {
         let defaults = UserDefaults.standard
         var faults: [FakeEngine.Fault] = []
         if let text = defaults.string(forKey: "fakeFail") {
-            let times = defaults.object(forKey: "fakeFailTimes") == nil ? .max : defaults.integer(forKey: "fakeFailTimes")
-            faults.append(.init(.computation, text: text, times: times))
+            faults.append(.init(.computation, text: text, times: times("fakeFailTimes")))
         }
         if let text = defaults.string(forKey: "fakeMismatch") { faults.append(.init(.tagMismatch, text: text)) }
         return faults
     }
 
+    // Every time without the argument.
+    private static func times(_ name: String) -> Int {
+        UserDefaults.standard.object(forKey: name) == nil ? .max : UserDefaults.standard.integer(forKey: name)
+    }
+
     private static func resource(_ type: String) -> String {
         try! String(contentsOf: Bundle.main.url(forResource: "check-article", withExtension: type)!, encoding: .utf8)
+    }
+}
+
+// The connection -fakeExpensive asks for.
+@MainActor
+@Observable
+final class FakeConnection {
+    // nil: the real one.
+    private(set) var isExpensive: Bool?
+    @ObservationIgnored private let changesHalfway: Bool
+
+    init(_ value: String?) {
+        isExpensive = value.map { $0 == "YES" }
+        changesHalfway = value == "halfway"
+        guard changesHalfway else { return }
+        NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { self.isExpensive = false }
+        }
+    }
+
+    // Expensive from half of a download until the app comes back from the background.
+    func reachedHalf() {
+        if changesHalfway { isExpensive = true }
     }
 }
 #endif

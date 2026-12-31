@@ -46,6 +46,16 @@ func installedModel() -> URL? {
 
 // The downloads that were stopped, in this launch or an earlier one, and can be resumed.
 @MainActor func pausedDownloads() -> [ModelDownload] {
-    guard let modelTransfer else { return [] }
-    return [.small, .large].map { ModelDownload($0, to: modelFolder, with: modelTransfer) }.filter { $0.state != .notDownloaded }
+    [.small, .large].compactMap(modelDownload).filter { $0.state != .notDownloaded }
+}
+
+// nil: nothing can be downloaded.
+@MainActor func modelDownload(_ model: TranslationModel) -> ModelDownload? {
+    guard let modelTransfer else { return nil }
+    var model = model
+    #if DEBUG
+    if DebugLaunch.isDownloadFake { model = FakeTransfer.model(like: model) }
+    #endif
+    return ModelDownload(
+        model, to: modelFolder, with: modelTransfer, freeSpace: currentFreeSpace, isExpensive: currentIsExpensive)
 }

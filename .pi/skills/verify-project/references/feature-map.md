@@ -1,8 +1,8 @@
 # Feature Map
 
-対象: 初回の紹介とモデルの取得の画面（偽の取得。中止と再開を含む）、偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
+対象: 初回の紹介とモデルの取得の画面（偽の取得。中止と再開、失敗と再試行、空き容量と通信の確認を含む）、偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
 
-対象外: 本物の取得（まだ無い）、本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
+対象外: 本物の取得（まだ無い）、本物の通信の失敗と、本物の通信量のかかる接続、本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
 
 変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜11 は端末ごとに行い、5、6、12、13 は端末によらず 1 回行う（12 の UI テストだけは OS ごと）。通しで実行するときの順番も SKILL.md にある。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
@@ -143,7 +143,7 @@ done
 - 選んだモデルだけが `selected` で、`ライセンスに同意して取得` は `enabled`。
 - `progress` と `later`: 選んだモデルの名前、取得済みの量と全体（0.8B は `573MB`、2B は `1807MB`）、`アプリを離れても取得は続きます。` がある。`later` のほうが量と `%` が大きい。`翻訳` のボタンと `ライセンスに同意して取得` は無い。
 - 終わるとブラウザに切り替わり、`state` は `オフ enabled`。訳したあとの `grep -c` は 1。
-- `ls` は、選んだモデルの `.gguf` 1 つだけ。
+- `ls` は、選んだモデルの `.gguf` 1 つだけ（大きさは本物と同じだが、中身が 0 だけで、ディスクはほとんど使わない）。
 - 起動し直したあとの `state` は `オフ enabled`。`relaunched` に紹介と取得の画面の文字が無い。
 
 中止と再開。2B の取得を中止、再開、もう一度中止し、起動し直して再開し、最後まで取る。次に、0.8B の取得を中止して選び直し、2B を途中まで取って中止し、`-resetModels` で消す:
@@ -186,6 +186,91 @@ grep '^button' "$RUN/stop-8-choice-$OS.txt" "$RUN/stop-reset-$OS.txt"
 - `もう一度止めた` の `ls` は `.gguf.partial` 1 つ。`stop-reset` は紹介の 1 枚目（`次へ` と `スキップ`）で、`消した` の `ls` は空。
 - スクリーンショットで、文字やボタンが重ならず、切れていない。
 
+失敗と再試行。失敗を 1 回だけ起こして再試行する。0.8B で 4 種類を行う:
+
+```sh
+try() { xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -fakeDownloadTime 8000 "$@"; }
+MODELS="$(xcrun simctl get_app_container "$UDID" $APP data)/Library/Application Support/FakeModels"
+for failure in connection server storage corrupt; do
+    try -fakeDownload $failure -fakeDownloadFailTimes 1 -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press ライセンスに同意して取得" "sleep 12" \
+        "screen $PWD/$RUN/fail-$failure-$OS.txt" "screenshot $PWD/$RUN/fail-$failure-$OS.png"
+    echo "== $failure"; ls "$MODELS"
+    $DRIVE "$UDID" "$BUILD/drive" "press 再試行" "screen $PWD/$RUN/retry-$failure-$OS.txt" "wait オフ 30" state
+    echo "-- 再試行のあと"; ls "$MODELS"
+done | tee "$RUN/fail-$OS.txt"
+for failure in connection server storage corrupt; do
+    for at in fail retry; do echo "== $at $failure"; cat "$RUN/$at-$failure-$OS.txt"; echo; done
+done
+```
+
+期待:
+
+- `fail` は、どれも `0.8B を取得できませんでした。`、原因、取得済みの量と全体、`再試行`、`取得をやめてモデルを選び直す`。`翻訳` のボタンは無い。原因と量:
+
+  | 指定 | 原因 | 量 | `ls`（失敗したとき） |
+  | --- | --- | --- | --- |
+  | `connection` | 通信が切れました。 | 半分（`286MB`） | `.gguf.partial` 1 つ |
+  | `server` | 配信元（Hugging Face）がエラーを返しました。… | `0MB` | 空（フォルダが無いこともある） |
+  | `storage` | 空き容量が足りなくなりました。… | 半分（`286MB`） | `.gguf.partial` 1 つ |
+  | `corrupt` | 取得したファイルが壊れていました。… | `0MB` | 空 |
+
+- `retry` は `0.8B を取得しています。` で、`connection` と `storage` の量は `286MB` 以上、`server` と `corrupt` は `286MB` より小さい（最初から始まっている）。
+- 再試行のあとの `state` はどれも `オフ enabled`、`ls` は `.gguf` 1 つだけ。
+- スクリーンショットで、文字やボタンが重ならず、切れていない。
+
+失敗が続くときと、失敗したまま起動し直したとき。2B で行う:
+
+```sh
+try -fakeDownload connection -resetModels YES
+$DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press 2B" "press ライセンスに同意して取得" "sleep 6" "screen $PWD/$RUN/failing-1-$OS.txt" \
+    "press 再試行" "sleep 2" "screen $PWD/$RUN/failing-2-$OS.txt"
+try -fakeDownload success
+$DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $PWD/$RUN/failing-3-relaunched-$OS.txt" "press 再開" "wait オフ 30" state
+cmp "$RUN/failing-1-$OS.txt" "$RUN/failing-2-$OS.txt" && echo また失敗した
+cat "$RUN/failing-1-$OS.txt"; echo; cat "$RUN/failing-3-relaunched-$OS.txt"
+```
+
+期待: `また失敗した` が出る（同じ原因、同じ量 `903MB / 1807MB`）。`failing-3-relaunched` は、失敗ではなく `2B の取得は止まっています。` と `再開` で、量は同じ。再開すると `state` は `オフ enabled`。
+
+空き容量と通信の確認。空きが足りない指定、通信量のかかる接続の指定、Wi-Fi で始めて途中で通信量のかかる接続になる指定の順に行う:
+
+```sh
+NOW="$PWD/$RUN"
+{
+    try -fakeDownload success -fakeFreeSpace 573 -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press ライセンスに同意して取得" "sleep 1" "screen $NOW/space-1-alert-$OS.txt" \
+        "screenshot $NOW/space-1-alert-$OS.png" "press OK" "sleep 1" "screen $NOW/space-2-closed-$OS.txt"
+    try -fakeDownload success -fakeExpensive YES -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press 2B" "press ライセンスに同意して取得" "sleep 1" "screen $NOW/expensive-1-alert-$OS.txt" \
+        "screenshot $NOW/expensive-1-alert-$OS.png" "press キャンセル" "sleep 2" "screen $NOW/expensive-2-canceled-$OS.txt" \
+        "press ライセンスに同意して取得" "sleep 1" "press 取得する" "sleep 2" "screen $NOW/expensive-3-going-$OS.txt" "press 中止" "sleep 1"
+    try -fakeDownload success -fakeExpensive YES
+    $DRIVE "$UDID" "$BUILD/drive" "press 再開" "sleep 1" "screen $NOW/expensive-4-resumed-$OS.txt" "wait オフ 30" state
+    try -fakeDownload success -fakeExpensive halfway -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press 2B" "press ライセンスに同意して取得" "sleep 7" "screen $NOW/wifi-1-waiting-$OS.txt" \
+        "screenshot $NOW/wifi-1-waiting-$OS.png" "sleep 2" "screen $NOW/wifi-2-still-$OS.txt" \
+        home "sleep 2" return "sleep 1" "screen $NOW/wifi-3-back-$OS.txt" "press 中止" "sleep 1"
+    try -fakeDownload success -fakeExpensive YES -fakeFreeSpace 100
+    $DRIVE "$UDID" "$BUILD/drive" "press 再開" "sleep 1" "screen $NOW/wifi-4-space-$OS.txt" "press OK"
+    try -fakeDownload success -fakeExpensive YES
+    $DRIVE "$UDID" "$BUILD/drive" "press 再開" "sleep 1" "screen $NOW/wifi-5-asked-$OS.txt" "press 取得する" "wait オフ 30" state
+} | tee "$RUN/before-$OS.txt"
+cmp "$RUN/wifi-1-waiting-$OS.txt" "$RUN/wifi-2-still-$OS.txt" && echo 進まない
+for file in "$RUN"/space-[12]-*-"$OS".txt "$RUN"/expensive-[1-4]-*-"$OS".txt "$RUN"/wifi-[1-5]-*-"$OS".txt; do
+    echo "== $(basename "$file")"; grep -E '^button|空き|通信量|待って|取得します|取得して|止まって|MB' "$file"; echo
+done
+```
+
+期待:
+
+- `space-1-alert`: `空き容量が足りません`、`0.8B の取得には 0.57GB の空きが必要です。`、`OK`。`space-2-closed` は選択のまま（`ライセンスに同意して取得` が `enabled` で、`中止` が無い）。
+- `expensive-1-alert`: `通信量のかかる接続です`、`モバイル通信などで 1.8GB を取得します。よろしいですか？`、`キャンセル`、`取得する`。`expensive-2-canceled` は選択のまま。`expensive-3-going` は `2B を取得しています。` で、量が 0 より大きい。
+- `expensive-4-resumed`: 起動し直しても確認は出ず、取得が進んでいる。`state` は `オフ enabled`。
+- `wifi-1-waiting`: 確認なしで始まり、`2B を取得しています。` に `Wi-Fi につながるのを待っています。` が付き、量は半分（`903MB`）。`進まない` が出る。`wifi-3-back` ではその 1 行が無く、量が増えている。
+- `wifi-4-space`: `空き容量が足りません` で、残りの量（1.8GB より小さい）が必要と出る。通信の確認は出ない。`wifi-5-asked`: Wi-Fi で始めた取得なので、`再開` で確認が出る。進めると `state` は `オフ enabled`。
+- スクリーンショットで、文字やボタンが重ならず、切れていない。
+
 ## 5. Release のビルドの中身
 
 端末は要らない。Debug のビルドを同じ方法で調べ、探し方が正しいことも確かめる。
@@ -196,7 +281,7 @@ xcodebuild build -quiet -project BT.xcodeproj -scheme BT -configuration Release 
 for configuration in Release Debug; do
     echo "== $configuration"
     (cd "$BUILD/app/Build/Products/$configuration-iphonesimulator/BT.app" && find . -name 'check-article*' &&
-        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|lowPower|FakeTransfer|fakeDownload|FakeModels|resetModels|［訳］' .)
+        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|lowPower|FakeTransfer|fakeDownload|FakeModels|FakeConnection|fakeExpensive|fakeFreeSpace|7bca3f2943e2|a8e85c7382c1|resetModels|［訳］' .)
 done | tee "$RUN/release-contents.txt"
 { git ls-files; find "$BUILD"/app/Build/Products/{Release,Debug}-iphonesimulator/BT.app -type f; } > "$BUILD/files.txt"
 wc -l < "$BUILD/files.txt"; grep -i '\.gguf$' "$BUILD/files.txt" || echo モデルは入っていない
