@@ -32,10 +32,11 @@ enum DebugLaunch {
         FakeTransfer(duration: .milliseconds(UserDefaults.standard.integer(forKey: "fakeDownloadTime")))
     }
 
-    // Deletes the models in the folder this launch uses, and that the introduction was seen.
-    static func resetModels() {
+    // Deletes the models and the stopped downloads in the folder this launch uses, and that the introduction was seen.
+    @MainActor static func resetModels() {
         guard UserDefaults.standard.bool(forKey: "resetModels") else { return }
         while let model = installedModel() { try! FileManager.default.removeItem(at: model) }
+        pausedDownloads().forEach { $0.discard() }
         UserDefaults.standard.removeObject(forKey: introductionSeenKey)
     }
 

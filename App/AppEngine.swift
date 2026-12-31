@@ -43,3 +43,9 @@ func installedModel() -> URL? {
     #endif
     return nil
 }()
+
+// The downloads that were stopped, in this launch or an earlier one, and can be resumed.
+@MainActor func pausedDownloads() -> [ModelDownload] {
+    guard let modelTransfer else { return [] }
+    return [.small, .large].map { ModelDownload($0, to: modelFolder, with: modelTransfer) }.filter { $0.state != .notDownloaded }
+}
