@@ -9,11 +9,14 @@
 #   address              print what the address field shows
 #   scroll               swipe up once in the web view
 #   tap <label>          tap a button of the page
+#   press <label>        tap the first button of the app's own screen whose label starts with <label>, scrolling to it if needed
 #   home                 go to the home screen; prints the time
 #   return               bring the app back to the front; prints the time
 #   sleep <s>
 #   page <file>          write the web view's texts and links as VoiceOver sees them, one per line
 #   view <file>          the same, only for what is on the screen; prints the time
+#   screen <file>        write the app's own screen, without the page, as VoiceOver sees it, one per line: "text <label>",
+#                        "link <label>", "progress <label> <value>", "button <label> [selected] enabled|disabled"
 #   top <text>           print how far below the top of the screen the web view's first text starting with <text> is
 #   screenshot <file>    save the screen as PNG
 set -eu

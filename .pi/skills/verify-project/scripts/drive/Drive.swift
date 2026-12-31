@@ -31,6 +31,8 @@ final class Drive: XCTestCase {
                 app.webViews.firstMatch.swipeUp()
             case "tap":
                 app.webViews.buttons[argument].tap()
+            case "press":
+                app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", argument)).firstMatch.tap()
             case "home":
                 XCUIDevice.shared.press(.home)
                 printTime("home")
@@ -50,6 +52,23 @@ final class Drive: XCTestCase {
                     for child in element.children { walk(child, inLink: inLink || element.elementType == .link) }
                 }
                 walk(web, inLink: false)
+                try lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
+            case "screen":
+                var lines: [String] = []
+                func walk(_ element: any XCUIElementSnapshot) {
+                    switch element.elementType {
+                    case .webView: return
+                    case .staticText: lines.append("text \(element.label)")
+                    case .link: return lines.append("link \(element.label)")
+                    case .progressIndicator: return lines.append("progress \(element.label) \(element.value ?? "")")
+                    case .button:
+                        let selected = element.isSelected ? " selected" : ""
+                        return lines.append("button \(element.label)\(selected) \(element.isEnabled ? "enabled" : "disabled")")
+                    default: break
+                    }
+                    element.children.forEach(walk)
+                }
+                walk(try app.snapshot())
                 try lines.joined(separator: "\n").write(toFile: argument, atomically: true, encoding: .utf8)
             case "top":
                 let text = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", argument)).firstMatch

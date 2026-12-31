@@ -4,6 +4,7 @@ import SwiftUI
 import WebKit
 
 struct BrowserView: View {
+    let engine: EngineOwner
     @State private var translator = PageTranslator()
     @State private var address = ""
     @State private var addressSelection: TextSelection?
@@ -32,10 +33,10 @@ struct BrowserView: View {
                     .focused($editingAddress)
                     .onSubmit { if let url = pageURL(address) { translator.page.load(url) } }
                     .accessibilityLabel("アドレス")
-                TranslateButton(state: appEngine == nil ? nil : translator.state, policy: policy(isInBackground: false)) {
-                    if translator.state == .off, let appEngine { translator.turnOn(with: appEngine) } else { translator.turnOff() }
+                TranslateButton(state: translator.state, policy: policy(isInBackground: false)) {
+                    if translator.state == .off { translator.turnOn(with: engine) } else { translator.turnOff() }
                 }
-                .disabled(appEngine == nil || translator.page.url == nil)
+                .disabled(translator.page.url == nil)
             }
             .padding(12)
             .background(.bar)
@@ -61,7 +62,7 @@ struct BrowserView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
-            Task { await appEngine?.release() }
+            Task { await engine.release() }
         }
         #if DEBUG
         .task {
@@ -86,8 +87,7 @@ private func pageURL(_ text: String) -> URL? {
 }
 
 private struct TranslateButton: View {
-    // nil: there is no model.
-    let state: PageTranslator.State?
+    let state: PageTranslator.State
     // As the device's heat and low power mode have it: the app switcher shows the button too.
     let policy: TranslationPolicy
     let action: () -> Void
@@ -95,7 +95,6 @@ private struct TranslateButton: View {
     var body: some View {
         Button(action: action) {
             switch state {
-            case nil: Image(systemName: "externaldrive.badge.xmark")
             case .off: Image(systemName: "translate")
             case .translating:
                 switch policy {
@@ -113,7 +112,6 @@ private struct TranslateButton: View {
 
     private var value: String {
         switch state {
-        case nil: "モデルなし"
         case .off: "オフ"
         case .translating:
             switch policy {
