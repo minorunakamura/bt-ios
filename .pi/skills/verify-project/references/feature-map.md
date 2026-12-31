@@ -1,6 +1,6 @@
 # Feature Map
 
-対象: 初回の紹介とモデルの取得の画面（偽の取得）、偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
+対象: 初回の紹介とモデルの取得の画面（偽の取得。中止と再開を含む）、偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
 
 対象外: 本物の取得（まだ無い）、本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
 
@@ -145,6 +145,46 @@ done
 - 終わるとブラウザに切り替わり、`state` は `オフ enabled`。訳したあとの `grep -c` は 1。
 - `ls` は、選んだモデルの `.gguf` 1 つだけ。
 - 起動し直したあとの `state` は `オフ enabled`。`relaunched` に紹介と取得の画面の文字が無い。
+
+中止と再開。2B の取得を中止、再開、もう一度中止し、起動し直して再開し、最後まで取る。次に、0.8B の取得を中止して選び直し、2B を途中まで取って中止し、`-resetModels` で消す:
+
+```sh
+slow() { xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -fakeDownload success -fakeDownloadTime 20000 "$@"; }
+MODELS="$(xcrun simctl get_app_container "$UDID" $APP data)/Library/Application Support/FakeModels"
+{
+    slow -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press 2B" "press ライセンスに同意して取得" "sleep 2" \
+        "press 中止" "sleep 1" "screen $PWD/$RUN/stop-1-stopped-$OS.txt" "screenshot $PWD/$RUN/stop-1-stopped-$OS.png" \
+        "sleep 3" "screen $PWD/$RUN/stop-2-still-$OS.txt" "press 再開" "sleep 3" "screen $PWD/$RUN/stop-3-resumed-$OS.txt" \
+        "screenshot $PWD/$RUN/stop-3-resumed-$OS.png" "press 中止" "sleep 1" "screen $PWD/$RUN/stop-4-again-$OS.txt"
+    echo "== 止まっている"; ls "$MODELS"
+    slow
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $PWD/$RUN/stop-5-relaunched-$OS.txt" \
+        "press 再開" "sleep 3" "screen $PWD/$RUN/stop-6-resumed-$OS.txt" "wait オフ 40" "sleep 3" state
+    echo "== 終わった"; ls "$MODELS"
+    slow -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press ライセンスに同意して取得" "sleep 6" "press 中止" "sleep 1" \
+        "screen $PWD/$RUN/stop-7-small-$OS.txt" "press 取得をやめて" "sleep 1" "screen $PWD/$RUN/stop-8-choice-$OS.txt"
+    echo "== 選び直した"; ls "$MODELS"
+    $DRIVE "$UDID" "$BUILD/drive" "press 2B" "press ライセンスに同意して取得" "screen $PWD/$RUN/stop-9-large-$OS.txt" "press 中止" "sleep 1"
+    echo "== もう一度止めた"; ls "$MODELS"
+    slow -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $PWD/$RUN/stop-reset-$OS.txt"
+    echo "== 消した"; ls "$MODELS"
+} | tee "$RUN/stop-$OS.txt"
+for file in "$RUN"/stop-[1-79]-*-"$OS".txt; do echo "== $(basename "$file")"; cat "$file"; echo; done
+grep '^button' "$RUN/stop-8-choice-$OS.txt" "$RUN/stop-reset-$OS.txt"
+```
+
+期待:
+
+- `1-stopped`: `2B の取得は止まっています。`、0 より大きい取得済みの量と全体（`1807MB`）、`再開` と `取得をやめてモデルを選び直す`。`2-still` も同じ内容（3 秒待っても進まない）。
+- `3-resumed`: `2B を取得しています。` と `中止` があり、量は `2-still` より大きい。`4-again` の量は `3-resumed` 以上。
+- `止まっている` の `ls` は `.gguf.partial`（再開データ）1 つだけ。
+- `5-relaunched` は `4-again` と同じ内容で、`次へ`、`スキップ`、`翻訳` のボタンが無い。`6-resumed` の量は `5-relaunched` より大きい。そのあと `state` は `オフ enabled`、`終わった` の `ls` は `.gguf` 1 つだけ。
+- `7-small` は 0.8B の途中（`573MB`）。`8-choice` は選択に戻り、`ライセンスに同意して取得` が `enabled` で、`再開` は無い。`選び直した` の `ls` は空。`9-large` は `2B を取得しています。` で、割合が `7-small` より小さい（最初から始まっている）。
+- `もう一度止めた` の `ls` は `.gguf.partial` 1 つ。`stop-reset` は紹介の 1 枚目（`次へ` と `スキップ`）で、`消した` の `ls` は空。
+- スクリーンショットで、文字やボタンが重ならず、切れていない。
 
 ## 5. Release のビルドの中身
 

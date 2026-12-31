@@ -5,7 +5,7 @@ import SwiftUI
 struct DownloadView: View {
     @State private var model = TranslationModel.small
     // nil: none was started.
-    @State private var download: ModelDownload?
+    @State private var download = pausedDownloads().first
 
     var body: some View {
         ScrollView {
@@ -13,10 +13,10 @@ struct DownloadView: View {
                 Text("翻訳モデルの取得")
                     .font(.title.bold())
                     .accessibilityAddTraits(.isHeader)
-                switch download?.state {
-                case nil, .notDownloaded: choice
-                case .downloading(let received): progress(received)
-                case .downloaded: progress(model.size)
+                if let download, download.state != .notDownloaded {
+                    DownloadProgress(download: download)
+                } else {
+                    choice
                 }
             }
             .padding(24)
@@ -78,14 +78,40 @@ struct DownloadView: View {
         .buttonStyle(.plain)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+}
 
-    @ViewBuilder private func progress(_ received: Int64) -> some View {
-        Text("\(model.name) を取得しています。")
-        ProgressView(value: Double(received), total: Double(model.size))
+// A download that was started: how much has come, and what can be done with it.
+private struct DownloadProgress: View {
+    let download: ModelDownload
+
+    var body: some View {
+        switch download.state {
+        case .notDownloaded: EmptyView()
+        case .downloading(let received):
+            Text("\(download.model.name) を取得しています。")
+            amount(received)
+            Text("アプリを離れても取得は続きます。")
+            Button("中止", action: download.stop)
+                .controlSize(.large)
+                .frame(maxWidth: .infinity)
+        case .paused(let received):
+            Text("\(download.model.name) の取得は止まっています。")
+            amount(received)
+            VStack(spacing: 12) {
+                Button(action: download.resume) { Text("再開").frame(maxWidth: .infinity) }
+                    .buttonStyle(.borderedProminent)
+                Button("取得をやめてモデルを選び直す", action: download.discard)
+            }
+            .controlSize(.large)
+        case .downloaded: amount(download.model.size)
+        }
+    }
+
+    @ViewBuilder private func amount(_ received: Int64) -> some View {
+        ProgressView(value: Double(received), total: Double(download.model.size))
             .accessibilityLabel("取得の進み具合")
-        Text(verbatim: "\(received / 1_000_000)MB / \(model.size / 1_000_000)MB")
+        Text(verbatim: "\(received / 1_000_000)MB / \(download.model.size / 1_000_000)MB")
             .monospacedDigit()
-        Text("アプリを離れても取得は続きます。")
     }
 }
 

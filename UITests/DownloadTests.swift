@@ -5,6 +5,7 @@ import XCTest
 final class DownloadTests: XCTestCase {
     private let app = XCUIApplication()
     private var translateButton: XCUIElement { app.buttons["翻訳"] }
+    private var resumeButton: XCUIElement { app.buttons["再開"] }
     private var downloadButton: XCUIElement { app.buttons["ライセンスに同意して取得"] }
 
     override func setUp() async throws {
@@ -61,6 +62,60 @@ final class DownloadTests: XCTestCase {
         XCTAssertFalse(downloadButton.exists)
     }
 
+    func testStoppingAndResumingAlsoInTheNextLaunch() {
+        launch("-resetModels", "YES")
+        app.buttons["スキップ"].tap()
+        row("2B").tap()
+        downloadButton.tap()
+        waitForPartOfTheModel("1807MB")
+        app.buttons["中止"].tap()
+        XCTAssertTrue(resumeButton.waitForExistence(timeout: 5))
+        let stopped = received()
+        XCTAssertGreaterThan(stopped, 0)
+        // Longer than a step of the download.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(received(), stopped)
+
+        resumeButton.tap()
+        XCTAssertTrue(app.buttons["中止"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(received(), stopped)
+        app.buttons["中止"].tap()
+        XCTAssertTrue(resumeButton.waitForExistence(timeout: 5))
+        let stoppedAgain = received()
+        XCTAssertGreaterThanOrEqual(stoppedAgain, stopped)
+
+        launch()
+        XCTAssertTrue(resumeButton.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["スキップ"].exists)
+        XCTAssertFalse(downloadButton.exists)
+        XCTAssertFalse(translateButton.exists)
+        XCTAssertTrue(app.staticTexts["2B の取得は止まっています。"].exists)
+        XCTAssertEqual(received(), stoppedAgain)
+        resumeButton.tap()
+        XCTAssertTrue(app.buttons["中止"].waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(received(), stoppedAgain)
+        XCTAssertTrue(translateButton.waitForExistence(timeout: 20))
+    }
+
+    func testChoosingAnotherModelAfterStopping() {
+        launch("-resetModels", "YES")
+        app.buttons["スキップ"].tap()
+        downloadButton.tap()
+        waitForPartOfTheModel("573MB")
+        app.buttons["中止"].tap()
+        app.buttons["取得をやめてモデルを選び直す"].tap()
+        XCTAssertTrue(downloadButton.waitForExistence(timeout: 5))
+        XCTAssertFalse(resumeButton.exists)
+
+        // Nothing is left of it for the next launch either.
+        launch()
+        XCTAssertTrue(downloadButton.waitForExistence(timeout: 10))
+        row("2B").tap()
+        downloadButton.tap()
+        waitForPartOfTheModel("1807MB")
+        XCTAssertTrue(translateButton.waitForExistence(timeout: 20))
+    }
+
     private func launch(_ arguments: String...) {
         app.launchArguments = ["-checkArticle", "YES", "-engine", "fake", "-fakeDownload", "success", "-fakeDownloadTime", "6000"] + arguments
         app.launch()
@@ -68,6 +123,12 @@ final class DownloadTests: XCTestCase {
 
     private func row(_ model: String) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", model)).firstMatch
+    }
+
+    // In MB, as shown.
+    private func received() -> Int {
+        let label = app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", "[0-9]+MB / [0-9]+MB")).firstMatch.label
+        return Int(label.prefix { $0 != "M" })!
     }
 
     private func waitForPartOfTheModel(_ size: String) {
