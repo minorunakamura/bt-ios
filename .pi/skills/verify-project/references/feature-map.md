@@ -1,10 +1,10 @@
 # Feature Map
 
-対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致（iOS 26 と 27 の Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
+対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
 
-対象外: 本物のエンジンでのページ翻訳と計算の失敗、訳の質、速度、メモリ、熱、電池、実機での動き。
+対象外: 本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、熱、電池、実機での動き。
 
-変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜9 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
+変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜10 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
 ## 1. 確認用の記事の翻訳と復元
 
@@ -91,14 +91,19 @@ grep -c '\] start ' "$RUN/site-$OS.log"; grep -c '\] finish ' "$RUN/site-$OS.log
 - `site-translated` を、本文の最初の見出し（`3.6 Git Branching - Rebasing`）から読み、見出しと段落のどれも `［訳］` で始まる（箇条書きの項目は「• ［訳］…」になることがある）。1 つの段落は、リンクやコードの所で複数の行に分かれる（分かれ方は OS で違う）。段落でない `div` の文字（図の説明など）には付かない。本文より前のメニューや言語の一覧では、中に別の一覧を持つ項目と、英字のない項目には付かない。
 - `start` と `finish` が同じ数。画面に出ていない目次なども数えるので、見えている段落より多い。
 
-## 4. 引数なしの起動
+## 4. 引数なしの起動（モデルなし）
+
+モデルを置いていない状態で行う（10 より先）。
 
 ```sh
 xcrun simctl launch --terminate-running-process "$UDID" $APP
-$DRIVE "$UDID" "$BUILD/drive" "open example.com" "sleep 5" address state | tee -a "$RUN/drive-$OS.txt"
+$DRIVE "$UDID" "$BUILD/drive" state "open example.com" "sleep 5" address state \
+    "page $PWD/$RUN/no-model-$OS.txt" translate "sleep 3" state "page $PWD/$RUN/no-model-tapped-$OS.txt" \
+    "screenshot $PWD/$RUN/no-model-$OS.png" | tee -a "$RUN/drive-$OS.txt"
+cmp "$RUN/no-model-$OS.txt" "$RUN/no-model-tapped-$OS.txt" && echo 変わらない
 ```
 
-期待: ページは開き、翻訳ボタンは `オフ disabled`。
+期待: ページは開き、翻訳ボタンは 3 回とも `モデルなし disabled`。押しても `変わらない` が出る。スクリーンショットのボタンは、オフ（「文A」の印）と違う、×の付いた記憶装置の印。
 
 ## 5. Release のビルドの中身
 
@@ -112,9 +117,12 @@ for configuration in Release Debug; do
     (cd "$BUILD/app/Build/Products/$configuration-iphonesimulator/BT.app" && find . -name 'check-article*' &&
         LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|［訳］' .)
 done | tee "$RUN/release-contents.txt"
+{ git ls-files; find "$BUILD"/app/Build/Products/{Release,Debug}-iphonesimulator/BT.app -type f; } > "$BUILD/files.txt"
+wc -l < "$BUILD/files.txt"; grep -i '\.gguf$' "$BUILD/files.txt" || echo モデルは入っていない
+du -sh "$BUILD"/app/Build/Products/{Release,Debug}-iphonesimulator/BT.app
 ```
 
-期待: `== Release` の下に何も出ない。`== Debug` の下には `check-article` の 3 つのファイルと `BT.debug.dylib` が出る。
+期待: `== Release` の下に何も出ない。`== Debug` の下には `check-article` の 3 つのファイルと `BT.debug.dylib` が出る。`モデルは入っていない` が出て、どちらの `BT.app` もモデル（573MB）よりずっと小さい。
 
 ## 6. bt-smoke（Mac、本物のモデル）
 
@@ -297,3 +305,72 @@ cmp "$RUN/fail-original-$OS.txt" "$RUN/fail-off-$OS.txt" && echo 復元した
 - `復元した` が出る。`fail-off` のスクリーンショットに印が無い。
 
 ページのスタイルや Content-Security-Policy があっても印が出ること、印の付いた段落をページが書き換えると訳し直すこと、要素の属性まで元に戻ることは、UI テスト `testMarksAParagraphThatKeepsFailing` が確かめる。
+
+## 10. 本物のエンジンとメモリ警告
+
+モデルをアプリのデータ領域に写し、短いページ（[short.html](../scripts/short.html)。見出しと 6 段落）を本物のエンジンで訳す。モデルを持っているかは Mac 側の `vmmap`（モデルのファイルの割り当て）と `footprint`、読み込みの回数は llama.cpp が標準エラーに出すログで見る。`simctl launch` の `--stderr` のパスは、端末のデータ領域の中になる。
+
+```sh
+MODEL=~/.local/share/models/plamo/plamo-3-translate-0.8b-Q4_K_M.gguf
+MODELS="$(xcrun simctl get_app_container "$UDID" $APP data)/Library/Application Support/Models"
+LLAMA=~/Library/Developer/CoreSimulator/Devices/$UDID/data/tmp/bt-llama.log
+COPIED="$BUILD/copied-model-$UDID"                      # 自分が写した印。片付けは、これがあるときだけモデルを消す
+mkdir -p "$MODELS"
+# 先に .gguf（リンクも）があれば利用者のもの。写さずにそれを使い、消さない
+if FOUND=$(find "$MODELS/" -maxdepth 1 -iname '*.gguf') && [ -z "$FOUND" ]; then
+    touch "$COPIED" && cp "$MODEL" "$MODELS/"
+else
+    echo "写さない: $FOUND"
+fi
+loads() { grep -c 'loaded meta data' "$LLAMA"; }
+memory() { echo "$1: モデルの割り当て $(vmmap "$PID" | grep -c '\.gguf$')、$(footprint "$PID" | grep -o 'Footprint: [0-9]* [KMG]B')、読み込み $(loads)"; }
+warn() { xcrun devicectl device process sendMemoryWarning --device "$UDID" --pid "$PID"; }
+/usr/bin/python3 -m http.server 8765 --bind 127.0.0.1 --directory .pi/skills/verify-project/scripts > "$BUILD/server.log" 2>&1 & SERVER=$!
+rm -f "$LLAMA"
+PID=$(xcrun simctl launch --terminate-running-process --stderr=/tmp/bt-llama.log "$UDID" $APP | sed 's/.*: //')
+$DRIVE "$UDID" "$BUILD/drive" state "open http://127.0.0.1:8765/short.html" "sleep 3" state "page $PWD/$RUN/real-original-$OS.txt" \
+    translate "wait 完了 180" "page $PWD/$RUN/real-first-$OS.txt" "screenshot $PWD/$RUN/real-first-$OS.png" | tee -a "$RUN/drive-$OS.txt"
+{ memory 訳したあと; warn; sleep 2; memory 警告のあと; } | tee "$RUN/real-memory-$OS.txt"
+$DRIVE "$UDID" "$BUILD/drive" state translate "wait オフ 10" "sleep 2" "page $PWD/$RUN/real-off-$OS.txt" \
+    translate "wait 完了 180" "page $PWD/$RUN/real-again-$OS.txt" translate "wait オフ 10" | tee -a "$RUN/drive-$OS.txt"
+memory もう一度訳したあと | tee -a "$RUN/real-memory-$OS.txt"
+cmp "$RUN/real-original-$OS.txt" "$RUN/real-off-$OS.txt" && echo 復元した
+cat "$RUN/real-first-$OS.txt"; echo; echo ==; cat "$RUN/real-again-$OS.txt"
+```
+
+期待:
+
+- 最初の `state` は `オフ disabled`（ページが無い。`モデルなし` ではない）、ページを開くと `オフ enabled`。
+- `real-first` も `real-again` も、見出しと 6 段落がすべて日本語で、`link 池` のようなリンクが 1 つ残り、`翻訳できませんでした` が無い。言い回しは変わってよい。
+- 訳したあとは割り当て 1、読み込み 1。警告のあとは割り当て 0 で、`Footprint` が数百 MB 減る。警告のあとも訳文と `完了` は残る。もう一度訳したあとは割り当て 1、読み込み 2。
+
+`devicectl` の成功の表示だけでは、アプリに届いた証拠にならない。割り当てが消えたことで判断する。Darwin 通知 `UISimulatedMemoryWarningNotification` を `notifyutil -p` で送る方法は、iOS 26.5 では送信に成功してもアプリに届かなかった。
+
+続けて、読み込んだ直後（最初の 4 つを訳している間）に警告を起こす。画面の操作は 1 回にまとめて裏で動かし、2 回目の警告もすぐに送る:
+
+```sh
+rm -f "$LLAMA"
+PID=$(xcrun simctl launch --terminate-running-process --stderr=/tmp/bt-llama.log "$UDID" $APP | sed 's/.*: //')
+$DRIVE "$UDID" "$BUILD/drive" "open http://127.0.0.1:8765/short.html" "sleep 3" \
+    translate "wait 完了 180" "page $PWD/$RUN/real-during-$OS.txt" state > "$BUILD/during.txt" & DRIVING=$!
+until grep -q 'compute buffer size' "$LLAMA" 2>/dev/null; do
+    kill -0 "$DRIVING" 2>/dev/null || { echo 読み込む前に操作が終わった; break; }
+    sleep 0.1
+done
+{ warn; warn; memory 警告のすぐあと; } | tee "$RUN/real-during-memory-$OS.txt"
+wait "$DRIVING"; echo "exit $?"; tee -a "$RUN/drive-$OS.txt" < "$BUILD/during.txt"
+{ memory 訳したあと; vmmap --summary "$PID" | grep 'footprint (peak)'
+    grep -oE 'loaded meta data|~llama_context' "$LLAMA" | uniq; } | tee -a "$RUN/real-during-memory-$OS.txt"
+kill "$SERVER"
+cat "$RUN/real-during-$OS.txt"
+```
+
+期待: 警告のすぐあとも割り当て 1（訳している段落が使っている）、読み込み 1。最後は `完了 enabled`、見出しと 6 段落がすべて日本語で `翻訳できませんでした` が無い。割り当て 1、読み込み 2。llama.cpp のログの順は `loaded meta data`、`~llama_context`（解放）、`loaded meta data` で、解放の前に 2 回目を読み込んでいない。`peak` は、1 回だけ読み込んだときの `Footprint` と同じくらいで、2 倍にならない。「すぐあと」までに訳し終わって割り当てが 0 か読み込みが 2 になっていたら、警告が翻訳中だったと言えないので、やり直す。
+
+片付け。ログと、自分が写したモデルを消す（このあと SKILL.md の片付けも行う。変数はこの節の最初と同じもの）:
+
+```sh
+xcrun simctl terminate "$UDID" "$APP"
+rm -f "$LLAMA"
+if [ -e "$COPIED" ]; then rm -f "$MODELS/$(basename "$MODEL")" "$COPIED"; fi
+```

@@ -82,6 +82,26 @@ private final class Loads: Sendable {
     #expect(loads.count.withLock { $0 } == 2)
 }
 
+@Test func reloadAfterAFailureWaitsForTheRunningParagraph() async throws {
+    let events = Mutex<[String]>([])
+    let engine = FakeEngine(characterDelay: .milliseconds(5), faults: [.init(.computation, text: "Bad", times: 1)])
+    let owner = EngineOwner {
+        events.withLock { $0.append("load") }
+        return engine
+    }
+    let (started, start) = AsyncStream.makeStream(of: Void.self)
+    async let running = owner.translate([.text("One goes on for a while.")]) { text in
+        events.withLock { $0.append(text) }
+        start.yield()
+    }
+    for await _ in started { break }
+    #expect(try await owner.translate([.text("Bad one.")]).nodes == [.text("［訳］Bad one.")])
+    #expect(try await running.nodes == [.text("［訳］One goes on for a while.")])
+    // The first paragraph showed all of its text before the second load.
+    #expect(events.withLock { $0.filter { $0 == "load" }.count } == 2)
+    #expect(events.withLock { $0.last } == "load")
+}
+
 @Test func tagMismatchDoesNotReload() async throws {
     let loads = Loads(FakeEngine(faults: [.init(.tagMismatch)]))
     let owner = EngineOwner { loads.next() }
@@ -109,4 +129,75 @@ private final class Loads: Sendable {
     await #expect(throws: CancellationError.self) { try await cancelled.value }
     #expect(try await owner.translate([.text("Two.")]).nodes == [.text("［訳］Two.")])
     #expect(loads.count.withLock { $0 } == 2)
+}
+
+@Test func releasedEngineIsLoadedAgainForTheNextParagraph() async throws {
+    let loads = Loads(FakeEngine())
+    let owner = EngineOwner { loads.next() }
+    _ = try await owner.translate([.text("One.")])
+    await owner.release()
+    #expect(loads.count.withLock { $0 } == 1)
+    #expect(try await owner.translate([.text("Two.")]).nodes == [.text("［訳］Two.")])
+    #expect(loads.count.withLock { $0 } == 2)
+}
+
+@Test func releaseWaitsForTheRunningParagraphBeforeTheNextLoad() async throws {
+    let events = Mutex<[String]>([])
+    let owner = EngineOwner {
+        events.withLock { $0.append("load") }
+        return FakeEngine(characterDelay: .milliseconds(5))
+    }
+    let (started, start) = AsyncStream.makeStream(of: Void.self)
+    async let running = owner.translate([.text("One goes on for a while.")]) { text in
+        events.withLock { $0.append(text) }
+        start.yield()
+    }
+    for await _ in started { break }
+    await owner.release()
+    await owner.release()
+    #expect(try await owner.translate([.text("Two.")]).nodes == [.text("［訳］Two.")])
+    #expect(try await running.nodes == [.text("［訳］One goes on for a while.")])
+    // The first paragraph showed all of its text before the second load.
+    #expect(events.withLock { $0.filter { $0 == "load" }.count } == 2)
+    #expect(events.withLock { $0.last } == "load")
+}
+
+@Test func releaseDuringALoadKeepsItForTheParagraphThatWaits() async throws {
+    let loads = Loads(FakeEngine())
+    let (loading, load) = AsyncStream.makeStream(of: Void.self)
+    let (gate, open) = AsyncStream.makeStream(of: Void.self)
+    let owner = EngineOwner {
+        let engine = loads.next()
+        if loads.count.withLock({ $0 }) == 1 {
+            load.yield()
+            for await _ in gate { break }
+        }
+        return engine
+    }
+    async let one = owner.translate([.text("One.")])
+    for await _ in loading { break }
+    await owner.release()
+    async let two = owner.translate([.text("Two.")])
+    await owner.release()
+    // Time for the second paragraph to start waiting.
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(loads.count.withLock { $0 } == 1)
+    open.yield()
+    #expect(try await one.nodes == [.text("［訳］One.")])
+    #expect(try await two.nodes == [.text("［訳］Two.")])
+    #expect(loads.count.withLock { $0 } == 2)
+}
+
+@Test func paragraphCancelledWhileTheReleasedEngineIsInUseDoesNotReload() async throws {
+    let loads = Loads(FakeEngine(characterDelay: .milliseconds(20)))
+    let owner = EngineOwner { loads.next() }
+    let (started, start) = AsyncStream.makeStream(of: Void.self)
+    async let running = owner.translate(linked, preview: { _ in start.yield() })
+    for await _ in started { break }
+    await owner.release()
+    let cancelled = Task { try await owner.translate([.text("Two.")]) }
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    _ = try await running
+    #expect(loads.count.withLock { $0 } == 1)
 }
