@@ -5,7 +5,6 @@ import WebKit
 
 struct BrowserView: View {
     @State private var translator = PageTranslator()
-    @State private var engine: EngineOwner?
     @State private var address = ""
     @State private var addressSelection: TextSelection?
     @FocusState private var editingAddress: Bool
@@ -23,10 +22,10 @@ struct BrowserView: View {
                     .focused($editingAddress)
                     .onSubmit { if let url = pageURL(address) { translator.page.load(url) } }
                     .accessibilityLabel("アドレス")
-                TranslateButton(state: translator.state) {
-                    if translator.state == .off, let engine { translator.turnOn(with: engine) } else { translator.turnOff() }
+                TranslateButton(state: appEngine == nil ? nil : translator.state) {
+                    if translator.state == .off, let appEngine { translator.turnOn(with: appEngine) } else { translator.turnOff() }
                 }
-                .disabled(engine == nil || translator.page.url == nil)
+                .disabled(appEngine == nil || translator.page.url == nil)
             }
             .padding(12)
             .background(.bar)
@@ -39,10 +38,12 @@ struct BrowserView: View {
                 showAddress()
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            Task { await appEngine?.release() }
+        }
         #if DEBUG
         .task {
             if let article = DebugLaunch.article { translator.page.load(html: article.html, baseURL: article.url) }
-            engine = await DebugLaunch.engine()
         }
         #endif
     }
@@ -59,12 +60,14 @@ private func pageURL(_ text: String) -> URL? {
 }
 
 private struct TranslateButton: View {
-    let state: PageTranslator.State
+    // nil: there is no model.
+    let state: PageTranslator.State?
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             switch state {
+            case nil: Image(systemName: "externaldrive.badge.xmark")
             case .off: Image(systemName: "translate")
             case .translating: ProgressView()
             case .done: Image(systemName: "checkmark.circle.fill")
@@ -77,6 +80,7 @@ private struct TranslateButton: View {
 
     private var value: String {
         switch state {
+        case nil: "モデルなし"
         case .off: "オフ"
         case .translating: "翻訳中"
         case .done: "完了"

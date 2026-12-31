@@ -10,7 +10,8 @@ enum DebugLaunch {
         return (resource("html"), URL(string: "https://en.wikipedia.org/wiki/Git")!)
     }
 
-    @concurrent static func engine() async -> EngineOwner? {
+    // nil: no engine is asked for, or there is no model to record with.
+    static func engine() -> EngineOwner? {
         switch UserDefaults.standard.string(forKey: "engine") {
         case "fake":
             // Loaded again it is the same one, or its faults would start over.
@@ -23,12 +24,9 @@ enum DebugLaunch {
                 return fake
             }
         case "record":
-            let support = URL.applicationSupportDirectory
-            let models = support.appending(path: "Models")
-            let files = (try? FileManager.default.contentsOfDirectory(at: models, includingPropertiesForKeys: nil)) ?? []
-            guard let model = files.first(where: { $0.pathExtension == "gguf" }) else { fatalError("no .gguf in \(models.path())") }
+            guard let model = installedModel() else { return nil }
             // Every launch starts a new recording.
-            let recording = support.appending(path: "recorded.jsonl")
+            let recording = URL.applicationSupportDirectory.appending(path: "recorded.jsonl")
             try! Data().write(to: recording)
             return EngineOwner {
                 try RecordingEngine(LlamaEngine(modelPath: model.path(percentEncoded: false)), to: recording)

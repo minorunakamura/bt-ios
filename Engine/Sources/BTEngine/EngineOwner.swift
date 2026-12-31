@@ -1,11 +1,20 @@
-// Holds the app's one engine: loads it when a paragraph needs it, and again when computing fails.
+// Holds the app's one engine: loads it when a paragraph needs it, and again when computing fails or after a release.
 public actor EngineOwner {
     private let load: @Sendable () async throws -> any TranslationEngine
-    // The newest load, running or done. nil: the next paragraph starts one.
+    // The one load, running or done. nil: the next paragraph starts one, once nobody uses the old engine.
     private var loading: Task<any TranslationEngine, any Error>?
+    // The paragraphs that hold an engine or wait for its load.
+    private var users = 0
+    // The paragraphs that wait until the old engine is free: two would not fit in memory.
+    private var waiting: [CheckedContinuation<Void, Never>] = []
 
     public init(load: @escaping @Sendable () async throws -> any TranslationEngine) {
         self.load = load
+    }
+
+    // Frees the engine, once the paragraphs that use it are translated. The next paragraph loads it again.
+    public func release() {
+        loading = nil
     }
 
     // Translates one paragraph. When computing fails, the engine keeps failing until it is loaded again: that is done
@@ -15,29 +24,47 @@ public actor EngineOwner {
     ) async throws -> Translation {
         // The engine stays inside this block: a failed one must be freed while the next one loads.
         do {
-            let (engine, used) = try await loaded()
+            let engine = try await loaded()
+            defer { leave() }
             do {
                 return try await engine.translate(nodes, context: context, preview: preview)
             } catch is EngineError {
-                // Another paragraph may have replaced it already.
-                if loading == used { loading = nil }
+                // No newer load can be running while this paragraph uses the engine.
+                loading = nil
             }
         }
         // Without a preview: the text of the first translation stays until this one is done.
         // shortcut: LlamaEngine fails all running paragraphs together, so one that always fails uses up its neighbours' retry, upgrade if a real page does that.
-        return try await loaded().engine.translate(nodes, context: context)
+        let engine = try await loaded()
+        defer { leave() }
+        return try await engine.translate(nodes, context: context)
     }
 
-    private func loaded() async throws -> (engine: any TranslationEngine, used: Task<any TranslationEngine, any Error>) {
+    // The caller leaves when it is done with the engine.
+    private func loaded() async throws -> any TranslationEngine {
+        while loading == nil && users > 0 {
+            await withCheckedContinuation { waiting.append($0) }
+            // A cancelled paragraph must not load the model again.
+            try Task.checkCancellation()
+        }
+        users += 1
         // A task of its own: others wait for it when the paragraph that started it is cancelled.
-        let used = loading ?? Task { [load] in try await load() }
-        loading = used
+        let task = loading ?? Task { [load] in try await load() }
+        loading = task
         do {
-            return (try await used.value, used)
+            return try await task.value
         } catch {
             // The paragraphs that waited for this load fail. The next one tries again.
-            if loading == used { loading = nil }
+            loading = nil
+            leave()
             throw error
         }
+    }
+
+    private func leave() {
+        users -= 1
+        guard users == 0 else { return }
+        for paragraph in waiting { paragraph.resume() }
+        waiting = []
     }
 }

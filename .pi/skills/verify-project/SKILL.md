@@ -1,6 +1,6 @@
 ---
 name: verify-project
-description: BT（iOS 用の翻訳ブラウザ）を実際に動かして確かめる。Simulator で偽のエンジンを使ったページ翻訳（置き換え、復元、中断、実際のページ、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致）、Release のビルドの中身、Mac で本物のモデルを使う bt-smoke が対象。アプリ、ページのスクリプト、エンジン、プロジェクトの設定を変えたあとに使う。
+description: BT（iOS 用の翻訳ブラウザ）を実際に動かして確かめる。Simulator で偽のエンジンを使ったページ翻訳（置き換え、復元、中断、実際のページ、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致）と、開発者が置いた本物のモデルでの翻訳（モデルなし、メモリ警告での解放）、Release のビルドの中身、Mac で本物のモデルを使う bt-smoke が対象。アプリ、ページのスクリプト、エンジン、プロジェクトの設定を変えたあとに使う。
 ---
 
 # BT の実動作確認
@@ -14,7 +14,8 @@ description: BT（iOS 用の翻訳ブラウザ）を実際に動かして確か�
 - Xcode、`xcodegen`、`Engine/llama.xcframework`（無ければ README の手順で作る。あるなら作り直さない）。
 - 使う OS の Simulator の端末。`xcrun simctl list devices available` で選ぶ。対応している OS（いまは iOS 26 と 27）の両方で確かめる。ランタイムや端末が無いときは、勝手に入れず不足を報告する。
 - 実際のページの確認には、インターネット接続。
-- `bt-smoke` には PLaMo 3 Translate 0.8B の GGUF。`~/.local/share/models/plamo/plamo-3-translate-0.8b-Q4_K_M.gguf` を探し、無ければ利用者に場所を聞く。
+- `bt-smoke` と、Simulator の本物のエンジンには PLaMo 3 Translate 0.8B の GGUF（573MB。端末に写すので、同じだけの空きが要る）。元のファイルは動かさず、消さない。`~/.local/share/models/plamo/plamo-3-translate-0.8b-Q4_K_M.gguf` を探し、無ければ利用者に場所を聞く。
+- メモリ警告には、Simulator の端末に `devicectl device process sendMemoryWarning` を送れる Xcode（27.3 で確認）。
 - 画面の操作は `scripts/drive.sh`。起動済みのアプリを UI テストの仕組みで操作し、画面の文字を VoiceOver と同じ形で読む。使い方はファイルの先頭にある。1 回の呼び出しに 10 秒ほどかかるので、続けて行う操作は 1 回にまとめる。
 
 ## 準備
@@ -62,7 +63,7 @@ xcrun simctl install "$UDID" "$BUILD/app/Build/Products/Debug-iphonesimulator/BT
 
 ## 片付け
 
-成功しても失敗しても行う。消すのは自分が作ったものだけ。証拠、モデルのファイル、利用者の端末は消さない。
+成功しても失敗しても行う。消すのは自分が作ったものだけ。証拠、モデルの元のファイル、利用者の端末は消さない。端末に写したモデルは、アンインストールするとアプリのデータごと消える。アンインストールしないときは、自分が写したモデルのファイルだけを消す（10 の最後）。
 
 ```sh
 xcrun simctl terminate "$UDID" "$APP"
