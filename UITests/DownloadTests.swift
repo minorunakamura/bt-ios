@@ -116,8 +116,94 @@ final class DownloadTests: XCTestCase {
         XCTAssertTrue(translateButton.waitForExistence(timeout: 20))
     }
 
-    private func launch(_ arguments: String...) {
-        app.launchArguments = ["-checkArticle", "YES", "-engine", "fake", "-fakeDownload", "success", "-fakeDownloadTime", "6000"] + arguments
+    func testFailingAndTryingAgain() {
+        let failures = [
+            ("connection", "通信が切れました。", goesOn: true),
+            ("server", "配信元（Hugging Face）がエラーを返しました。", goesOn: false),
+            ("storage", "空き容量が足りなくなりました。", goesOn: true),
+            ("corrupt", "取得したファイルが壊れていました。", goesOn: false),
+        ]
+        for (failure, reason, goesOn) in failures {
+            launch("-resetModels", "YES", "-fakeDownloadFailTimes", "1", download: failure)
+            app.buttons["スキップ"].tap()
+            downloadButton.tap()
+            let text = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", reason)).firstMatch
+            XCTAssertTrue(text.waitForExistence(timeout: 20), failure)
+            XCTAssertTrue(app.staticTexts["0.8B を取得できませんでした。"].exists, failure)
+            XCTAssertTrue(app.buttons["取得をやめてモデルを選び直す"].exists, failure)
+            XCTAssertFalse(translateButton.exists, failure)
+            let failed = received()
+            XCTAssertEqual(failed > 0, goesOn, failure)
+
+            app.buttons["再試行"].tap()
+            XCTAssertTrue(app.buttons["中止"].waitForExistence(timeout: 5), failure)
+            if goesOn {
+                XCTAssertGreaterThanOrEqual(received(), failed, failure)
+            } else {
+                XCTAssertLessThan(received(), 500, failure)
+            }
+            XCTAssertTrue(translateButton.waitForExistence(timeout: 20), failure)
+        }
+    }
+
+    func testTooLittleSpaceKeepsTheDownloadFromStarting() {
+        launch("-resetModels", "YES", "-fakeFreeSpace", "573")
+        app.buttons["スキップ"].tap()
+        downloadButton.tap()
+        let alert = app.alerts["空き容量が足りません"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.staticTexts["0.8B の取得には 0.57GB の空きが必要です。"].exists)
+        alert.buttons["OK"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(downloadButton.isEnabled)
+        XCTAssertFalse(app.buttons["中止"].exists)
+    }
+
+    func testExpensiveConnectionIsAskedAboutOnce() {
+        launch("-resetModels", "YES", "-fakeExpensive", "YES")
+        app.buttons["スキップ"].tap()
+        downloadButton.tap()
+        let alert = app.alerts["通信量のかかる接続です"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["キャンセル"].tap()
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(downloadButton.exists)
+        XCTAssertFalse(app.buttons["中止"].exists)
+
+        downloadButton.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["取得する"].tap()
+        waitForPartOfTheModel("573MB")
+        XCTAssertFalse(app.staticTexts["Wi-Fi につながるのを待っています。"].exists)
+        app.buttons["中止"].tap()
+        XCTAssertTrue(resumeButton.waitForExistence(timeout: 5))
+        resumeButton.tap()
+        XCTAssertTrue(app.buttons["中止"].waitForExistence(timeout: 5))
+        XCTAssertFalse(alert.exists)
+        XCTAssertTrue(translateButton.waitForExistence(timeout: 20))
+    }
+
+    func testDownloadStartedOnWiFiWaitsForIt() {
+        launch("-resetModels", "YES", "-fakeExpensive", "halfway")
+        app.buttons["スキップ"].tap()
+        downloadButton.tap()
+        let waiting = app.staticTexts["Wi-Fi につながるのを待っています。"]
+        XCTAssertTrue(waiting.waitForExistence(timeout: 20))
+        let half = received()
+        // Longer than a step of the download.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(received(), half)
+        XCTAssertTrue(waiting.exists)
+
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        app.activate()
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(translateButton.waitForExistence(timeout: 20))
+    }
+
+    private func launch(_ arguments: String..., download: String = "success") {
+        app.launchArguments = ["-checkArticle", "YES", "-engine", "fake", "-fakeDownload", download, "-fakeDownloadTime", "6000"] + arguments
         app.launch()
     }
 

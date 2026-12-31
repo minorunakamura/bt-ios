@@ -6,6 +6,9 @@ struct DownloadView: View {
     @State private var model = TranslationModel.small
     // nil: none was started.
     @State private var download = pausedDownloads().first
+    // What kept the download from starting. It stays while the alert goes away.
+    @State private var obstacle: ModelDownload.Obstacle?
+    @State private var isBlocked = false
 
     var body: some View {
         ScrollView {
@@ -14,7 +17,7 @@ struct DownloadView: View {
                     .font(.title.bold())
                     .accessibilityAddTraits(.isHeader)
                 if let download, download.state != .notDownloaded {
-                    DownloadProgress(download: download)
+                    DownloadProgress(download: download, go: go)
                 } else {
                     choice
                 }
@@ -24,6 +27,37 @@ struct DownloadView: View {
             .frame(maxWidth: .infinity)
         }
         .onChange(of: download?.state) { if $1 == .downloaded { AppEngine.shared.modelDownloaded() } }
+        // So that it is known by the time a download starts.
+        .task { _ = currentIsExpensive() }
+        .alert(
+            obstacle == .notEnoughSpace ? "空き容量が足りません" : "通信量のかかる接続です",
+            isPresented: $isBlocked, presenting: obstacle
+        ) { obstacle in
+            switch obstacle {
+            case .notEnoughSpace: Button("OK") {}
+            case .expensiveConnection:
+                Button("キャンセル", role: .cancel) {}
+                Button("取得する") {
+                    download?.allowExpensiveConnection()
+                    go()
+                }
+            }
+        } message: { obstacle in
+            if let download {
+                let size = gigabytes(download.remaining)
+                switch obstacle {
+                case .notEnoughSpace: Text("\(download.model.name) の取得には \(size) の空きが必要です。")
+                case .expensiveConnection: Text("モバイル通信などで \(size) を取得します。よろしいですか？")
+                }
+            }
+        }
+    }
+
+    // Starts the download, or goes on with it, unless something has to be told or asked first.
+    private func go() {
+        guard let download else { return }
+        obstacle = download.state == .notDownloaded ? download.start() : download.resume()
+        isBlocked = obstacle != nil
     }
 
     @ViewBuilder private var choice: some View {
@@ -40,9 +74,8 @@ struct DownloadView: View {
         LicenseText()
         Link("公式のページで読む", destination: URL(string: "https://plamo.preferredai.jp/info/plamo-community-license-ja")!)
         Button {
-            guard let modelTransfer else { return }
-            download = ModelDownload(model, to: modelFolder, with: modelTransfer)
-            download?.start()
+            download = modelDownload(model)
+            go()
         } label: {
             Text("ライセンスに同意して取得").frame(maxWidth: .infinity)
         }
@@ -62,7 +95,7 @@ struct DownloadView: View {
                     HStack {
                         Text(option.name).font(.headline)
                         Spacer()
-                        Text("\((Double(option.size) / 1e9).formatted(.number.precision(.significantDigits(2))))GB")
+                        Text(gigabytes(option.size))
                             .foregroundStyle(.secondary)
                     }
                     Text(description).font(.subheadline).multilineTextAlignment(.leading)
@@ -80,9 +113,14 @@ struct DownloadView: View {
     }
 }
 
+private func gigabytes(_ bytes: Int64) -> String {
+    "\((Double(bytes) / 1e9).formatted(.number.precision(.significantDigits(2))))GB"
+}
+
 // A download that was started: how much has come, and what can be done with it.
 private struct DownloadProgress: View {
     let download: ModelDownload
+    let go: () -> Void
 
     var body: some View {
         switch download.state {
@@ -90,6 +128,7 @@ private struct DownloadProgress: View {
         case .downloading(let received):
             Text("\(download.model.name) を取得しています。")
             amount(received)
+            if download.isWaitingForWiFi { Text("Wi-Fi につながるのを待っています。").bold() }
             Text("アプリを離れても取得は続きます。")
             Button("中止", action: download.stop)
                 .controlSize(.large)
@@ -97,13 +136,34 @@ private struct DownloadProgress: View {
         case .paused(let received):
             Text("\(download.model.name) の取得は止まっています。")
             amount(received)
-            VStack(spacing: 12) {
-                Button(action: download.resume) { Text("再開").frame(maxWidth: .infinity) }
-                    .buttonStyle(.borderedProminent)
-                Button("取得をやめてモデルを選び直す", action: download.discard)
-            }
-            .controlSize(.large)
+            goOnOrDiscard("再開")
+        case .failed(let failure, let received):
+            Text("\(download.model.name) を取得できませんでした。").bold()
+            Text(reason(failure))
+            amount(received)
+            goOnOrDiscard("再試行")
+        case .checking:
+            Text("取得したファイルを確認しています。")
+            amount(download.model.size)
         case .downloaded: amount(download.model.size)
+        }
+    }
+
+    private func goOnOrDiscard(_ label: String) -> some View {
+        VStack(spacing: 12) {
+            Button(action: go) { Text(label).frame(maxWidth: .infinity) }
+                .buttonStyle(.borderedProminent)
+            Button("取得をやめてモデルを選び直す", action: download.discard)
+        }
+        .controlSize(.large)
+    }
+
+    private func reason(_ failure: DownloadFailure) -> String {
+        switch failure {
+        case .connection: "通信が切れました。"
+        case .server: "配信元（Hugging Face）がエラーを返しました。時間をおいて試してください。"
+        case .storage: "空き容量が足りなくなりました。空きを増やしてから試してください。"
+        case .corruptFile: "取得したファイルが壊れていました。再試行すると最初から取り直します。"
         }
     }
 

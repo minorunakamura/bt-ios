@@ -8,43 +8,67 @@ private final class ManualTransfer: ModelTransfer {
     var started: [TranslationModel] = []
     // What each start went on from.
     var resumeData: [Data?] = []
+    // Whether each start may use an expensive connection.
+    var allowsExpensive: [Bool] = []
     var stopped: [TranslationModel] = []
     var report: (@MainActor (TransferEvent) -> Void)!
 
-    func start(_ model: TranslationModel, resumeData: Data?, report: @escaping @MainActor (TransferEvent) -> Void) {
+    func start(
+        _ model: TranslationModel, resumeData: Data?, allowsExpensive: Bool,
+        report: @escaping @MainActor (TransferEvent) -> Void
+    ) {
         started.append(model)
         self.resumeData.append(resumeData)
+        self.allowsExpensive.append(allowsExpensive)
         self.report = report
     }
 
     func stop(_ model: TranslationModel) { stopped.append(model) }
 }
 
+// What the device says of itself, as the test sets it.
+@MainActor
+private final class Device {
+    var freeSpace: Int64?
+    var isExpensive = false
+}
+
+private extension ModelDownload {
+    convenience init(_ model: TranslationModel, to folder: URL, with transfer: any ModelTransfer, on device: Device = Device()) {
+        self.init(
+            model, to: folder, with: transfer,
+            freeSpace: { device.freeSpace }, isExpensive: { device.isExpensive })
+    }
+}
+
 @MainActor
 struct ModelDownloadTests {
     private let transfer = ManualTransfer()
+    private let small = model(like: .small)
+    private let large = model(like: .large)
+    private let device = Device()
     // Not there until something is put in it.
     private let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
 
     @Test func startingFetchesTheModel() {
-        let download = ModelDownload(.large, to: .temporaryDirectory, with: transfer)
+        let download = ModelDownload(large, to: .temporaryDirectory, with: transfer)
         #expect(download.state == .notDownloaded)
         download.start()
         #expect(download.state == .downloading(received: 0))
-        #expect(transfer.started == [.large])
+        #expect(transfer.started == [large])
     }
 
     @Test func startingAgainWhileItRunsFetchesNothingMore() {
-        let download = ModelDownload(.small, to: .temporaryDirectory, with: transfer)
+        let download = ModelDownload(small, to: .temporaryDirectory, with: transfer)
         download.start()
         transfer.report(.received(1000))
         download.start()
         #expect(download.state == .downloading(received: 1000))
-        #expect(transfer.started == [.small])
+        #expect(transfer.started == [small])
     }
 
     @Test func showsHowMuchHasCome() {
-        let download = ModelDownload(.small, to: .temporaryDirectory, with: transfer)
+        let download = ModelDownload(small, to: .temporaryDirectory, with: transfer)
         download.start()
         transfer.report(.received(1000))
         #expect(download.state == .downloading(received: 1000))
@@ -52,40 +76,43 @@ struct ModelDownloadTests {
         #expect(download.state == .downloading(received: 2500))
     }
 
-    @Test func finishedFileIsPutInTheFolder() throws {
+    @Test func finishedFileIsPutInTheFolder() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let download = ModelDownload(.small, to: folder, with: transfer)
+        let download = ModelDownload(small, to: folder, with: transfer)
         download.start()
         let fetched = try fetchedFile()
         transfer.report(.finished(fetched))
+        #expect(download.state == .checking)
+        await check(of: download)
         #expect(download.state == .downloaded)
-        #expect(try String(contentsOf: folder.appending(path: "plamo-3-translate-0.8b-Q4_K_M.gguf"), encoding: .utf8) == "model")
+        #expect(try Data(contentsOf: folder.appending(path: "plamo-3-translate-0.8b-Q4_K_M.gguf")).count == 5000)
         #expect(!FileManager.default.fileExists(atPath: fetched.path))
     }
 
-    @Test func fileThatCannotBePutInTheFolderCanBeDownloadedAgain() throws {
+    @Test func fileThatCannotBePutInTheFolderCanBeDownloadedAgain() async throws {
         // A file is where the folder should be.
         let blocked = try fetchedFile()
         defer { try? FileManager.default.removeItem(at: blocked) }
-        let download = ModelDownload(.small, to: blocked, with: transfer)
+        let download = ModelDownload(small, to: blocked, with: transfer)
         download.start()
         let fetched = try fetchedFile()
         transfer.report(.finished(fetched))
+        await check(of: download)
         #expect(download.state == .notDownloaded)
         // Nothing would ever use it.
         #expect(!FileManager.default.fileExists(atPath: fetched.path))
         download.start()
         #expect(download.state == .downloading(received: 0))
-        #expect(transfer.started == [.small, .small])
+        #expect(transfer.started == [small, small])
     }
 
     @Test func stoppingPausesTheDownload() {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let download = ModelDownload(.small, to: folder, with: transfer)
+        let download = ModelDownload(small, to: folder, with: transfer)
         download.start()
         transfer.report(.received(1000))
         download.stop()
-        #expect(transfer.stopped == [.small])
+        #expect(transfer.stopped == [small])
         transfer.report(.stopped(resumeData: Data("rest".utf8)))
         #expect(download.state == .paused(received: 1000))
     }
@@ -103,14 +130,14 @@ struct ModelDownloadTests {
     @Test func stoppedDownloadCanBeResumedByTheNextLaunch() {
         defer { try? FileManager.default.removeItem(at: folder) }
         _ = pausedDownload()
-        let next = ModelDownload(.small, to: folder, with: transfer)
+        let next = ModelDownload(small, to: folder, with: transfer)
         #expect(next.state == .paused(received: 1000))
-        #expect(ModelDownload(.large, to: folder, with: transfer).state == .notDownloaded)
+        #expect(ModelDownload(large, to: folder, with: transfer).state == .notDownloaded)
         next.resume()
         #expect(next.state == .downloading(received: 1000))
         #expect(transfer.resumeData == [nil, Data("rest".utf8)])
         // The app may end before the download does.
-        #expect(ModelDownload(.small, to: folder, with: transfer).state == .paused(received: 1000))
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .paused(received: 1000))
     }
 
     @Test func discardedDownloadStartsFromTheBeginning() {
@@ -118,40 +145,44 @@ struct ModelDownloadTests {
         let download = pausedDownload()
         download.discard()
         #expect(download.state == .notDownloaded)
-        #expect(ModelDownload(.small, to: folder, with: transfer).state == .notDownloaded)
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .notDownloaded)
         download.start()
         #expect(download.state == .downloading(received: 0))
         #expect(transfer.resumeData == [nil, nil])
     }
 
-    @Test func finishedDownloadLeavesOnlyTheModel() throws {
+    @Test func finishedDownloadLeavesOnlyTheModel() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let download = pausedDownload()
         download.resume()
         transfer.report(.finished(try fetchedFile()))
+        await check(of: download)
         #expect(download.state == .downloaded)
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["plamo-3-translate-0.8b-Q4_K_M.gguf"])
     }
 
-    @Test func downloadRejectedFromTheBeginningIsNotStartedAgain() {
-        let download = ModelDownload(.small, to: folder, with: transfer)
+    @Test(arguments: [503, nil]) func downloadRejectedFromTheBeginningFailsAndCanBeTriedAgain(status: Int?) {
+        let download = ModelDownload(small, to: folder, with: transfer)
         download.start()
-        transfer.report(.rejected)
-        #expect(download.state == .notDownloaded)
-        #expect(transfer.started == [.small])
+        transfer.report(.rejected(status: status))
+        #expect(download.state == .failed(.server, received: 0))
+        #expect(transfer.started == [small])
+        download.resume()
+        #expect(download.state == .downloading(received: 0))
+        #expect(transfer.resumeData == [nil, nil])
     }
 
     @Test func rejectedResumeStartsFromTheBeginningOnce() {
         defer { try? FileManager.default.removeItem(at: folder) }
         let download = pausedDownload()
         download.resume()
-        transfer.report(.rejected)
+        transfer.report(.rejected(status: 503))
         #expect(download.state == .downloading(received: 0))
         #expect(transfer.resumeData == [nil, Data("rest".utf8), nil])
-        #expect(ModelDownload(.small, to: folder, with: transfer).state == .notDownloaded)
-        transfer.report(.rejected)
-        #expect(download.state == .notDownloaded)
-        #expect(transfer.started == [.small, .small, .small])
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .notDownloaded)
+        transfer.report(.rejected(status: 503))
+        #expect(download.state == .failed(.server, received: 0))
+        #expect(transfer.started == [small, small, small])
     }
 
     @Test func downloadStoppedWithoutResumeDataStartsFromTheBeginning() {
@@ -162,7 +193,7 @@ struct ModelDownloadTests {
         transfer.report(.stopped(resumeData: nil))
         #expect(download.state == .paused(received: 0))
         // Nothing is left of the first stop.
-        #expect(ModelDownload(.small, to: folder, with: transfer).state == .notDownloaded)
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .notDownloaded)
         download.resume()
         #expect(download.state == .downloading(received: 0))
         #expect(transfer.resumeData == [nil, Data("rest".utf8), nil])
@@ -173,18 +204,19 @@ struct ModelDownloadTests {
         let download = pausedDownload()
         download.resume()
         download.stop()
-        transfer.report(.rejected)
+        transfer.report(.rejected(status: 503))
         #expect(download.state == .paused(received: 0))
-        #expect(transfer.started == [.small, .small])
-        #expect(ModelDownload(.small, to: folder, with: transfer).state == .notDownloaded)
+        #expect(transfer.started == [small, small])
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .notDownloaded)
     }
 
-    @Test func downloadThatFinishesBeforeItStopsIsDownloaded() throws {
+    @Test func downloadThatFinishesBeforeItStopsIsDownloaded() async throws {
         defer { try? FileManager.default.removeItem(at: folder) }
-        let download = ModelDownload(.small, to: folder, with: transfer)
+        let download = ModelDownload(small, to: folder, with: transfer)
         download.start()
         download.stop()
         transfer.report(.finished(try fetchedFile()))
+        await check(of: download)
         #expect(download.state == .downloaded)
     }
 
@@ -194,11 +226,192 @@ struct ModelDownloadTests {
         for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
             try Data("broken".utf8).write(to: file)
         }
-        #expect(ModelDownload(.small, to: folder, with: transfer).state == .notDownloaded)
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .notDownloaded)
+    }
+
+    @Test func failedDownloadShowsWhyAndGoesOnFromWhereItEnded() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = ModelDownload(small, to: folder, with: transfer)
+        download.start()
+        transfer.report(.received(1000))
+        transfer.report(.failed(URLError(.networkConnectionLost), resumeData: Data("rest".utf8)))
+        #expect(download.state == .failed(.connection, received: 1000))
+        // The next launch can go on too. It does not know of the failure.
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .paused(received: 1000))
+        download.resume()
+        #expect(download.state == .downloading(received: 1000))
+        #expect(transfer.resumeData == [nil, Data("rest".utf8)])
+    }
+
+    @Test func failedDownloadCanBeDiscarded() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = ModelDownload(small, to: folder, with: transfer)
+        download.start()
+        transfer.report(.received(1000))
+        transfer.report(.failed(URLError(.networkConnectionLost), resumeData: Data("rest".utf8)))
+        download.discard()
+        #expect(download.state == .notDownloaded)
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .notDownloaded)
+    }
+
+    @Test func failedDownloadWithoutResumeDataStartsFromTheBeginning() {
+        let download = ModelDownload(small, to: folder, with: transfer)
+        download.start()
+        transfer.report(.received(1000))
+        transfer.report(.failed(URLError(.networkConnectionLost), resumeData: nil))
+        #expect(download.state == .failed(.connection, received: 0))
+        download.resume()
+        #expect(download.state == .downloading(received: 0))
+        #expect(transfer.resumeData == [nil, nil])
+    }
+
+    // Whoever stopped it is not told of a failure.
+    @Test func downloadThatFailsBeforeItStopsIsPaused() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = ModelDownload(small, to: folder, with: transfer)
+        download.start()
+        transfer.report(.received(1000))
+        download.stop()
+        transfer.report(.failed(URLError(.networkConnectionLost), resumeData: Data("rest".utf8)))
+        #expect(download.state == .paused(received: 1000))
+        download.resume()
+        #expect(transfer.resumeData == [nil, Data("rest".utf8)])
+    }
+
+    @Test func fileThatIsNotTheModelsIsDeletedAndFetchedFromTheBeginning() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = pausedDownload()
+        download.resume()
+        transfer.report(.received(5000))
+        let fetched = try fetchedFile(Data(count: 5000))
+        transfer.report(.finished(fetched))
+        await check(of: download)
+        #expect(download.state == .failed(.corruptFile, received: 0))
+        #expect(!FileManager.default.fileExists(atPath: fetched.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [])
+        download.resume()
+        #expect(download.state == .downloading(received: 0))
+        #expect(transfer.resumeData == [nil, Data("rest".utf8), nil])
+    }
+
+    @Test func fileThatIsNotTheModelsAfterStoppingIsPaused() async throws {
+        let download = ModelDownload(small, to: folder, with: transfer)
+        download.start()
+        download.stop()
+        transfer.report(.finished(try fetchedFile(Data(count: 5000))))
+        await check(of: download)
+        #expect(download.state == .paused(received: 0))
+    }
+
+    @Test(arguments: [(3999, .storage), (4000, .connection)] as [(Int64, DownloadFailure)])
+    func downloadThatFailsWithoutSpaceForTheRestFailsForTheStorage(freeSpace: Int64, failure: DownloadFailure) {
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
+        download.start()
+        transfer.report(.received(1000))
+        device.freeSpace = freeSpace
+        transfer.report(.failed(URLError(.unknown), resumeData: nil))
+        #expect(download.state == .failed(failure, received: 0))
+    }
+
+    @Test func downloadWithoutTheSpaceForItDoesNotStart() {
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
+        device.freeSpace = 4999
+        #expect(download.start() == .notEnoughSpace)
+        #expect(download.state == .notDownloaded)
+        #expect(transfer.started == [])
+        device.freeSpace = 5000
+        #expect(download.start() == nil)
+        #expect(transfer.started == [small])
+    }
+
+    @Test func resumingNeedsSpaceForTheRestOnly() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = pausedDownload()
+        device.freeSpace = 3999
+        #expect(download.resume() == .notEnoughSpace)
+        #expect(download.state == .paused(received: 1000))
+        device.freeSpace = 4000
+        #expect(download.resume() == nil)
+        transfer.report(.failed(URLError(.networkConnectionLost), resumeData: Data("rest".utf8)))
+        device.freeSpace = 3999
+        #expect(download.resume() == .notEnoughSpace)
+        #expect(download.state == .failed(.connection, received: 1000))
+        #expect(transfer.started == [small, small])
+    }
+
+    @Test func expensiveConnectionIsAskedAboutOnce() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
+        device.isExpensive = true
+        #expect(download.start() == .expensiveConnection)
+        #expect(download.start() == .expensiveConnection)
+        #expect(download.state == .notDownloaded)
+        #expect(transfer.started == [])
+
+        download.allowExpensiveConnection()
+        #expect(download.start() == nil)
+        // Not even after the server made it start again.
+        download.stop()
+        transfer.report(.stopped(resumeData: Data("rest".utf8)))
+        #expect(download.resume() == nil)
+        transfer.report(.rejected(status: 503))
+        #expect(transfer.allowsExpensive == [true, true, true])
+    }
+
+    @Test func littleSpaceComesBeforeAnExpensiveConnection() {
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
+        device.isExpensive = true
+        device.freeSpace = 4999
+        #expect(download.start() == .notEnoughSpace)
+    }
+
+    @Test func downloadStartedWithoutAskingIsAskedAboutWhenItGoesOn() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = pausedDownload()
+        device.isExpensive = true
+        #expect(download.resume() == .expensiveConnection)
+        #expect(download.state == .paused(received: 1000))
+        download.allowExpensiveConnection()
+        #expect(download.resume() == nil)
+        #expect(transfer.allowsExpensive == [false, true])
+        // The app may end before the download does.
+        let next = ModelDownload(small, to: folder, with: transfer, on: device)
+        #expect(next.resume() == nil)
+        #expect(transfer.allowsExpensive == [false, true, true])
+        // What is stopped again is still allowed.
+        transfer.report(.failed(URLError(.networkConnectionLost), resumeData: Data("rest".utf8)))
+        #expect(ModelDownload(small, to: folder, with: transfer, on: device).resume() == nil)
+    }
+
+    @Test func discardingForgetsWhatWasAllowed() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = pausedDownload()
+        download.allowExpensiveConnection()
+        download.discard()
+        device.isExpensive = true
+        #expect(download.start() == .expensiveConnection)
+    }
+
+    @Test func onlyADownloadThatIsNotAllowedWaitsForWiFi() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
+        download.start()
+        #expect(!download.isWaitingForWiFi)
+        device.isExpensive = true
+        #expect(download.isWaitingForWiFi)
+        device.isExpensive = false
+        #expect(!download.isWaitingForWiFi)
+        device.isExpensive = true
+        download.stop()
+        transfer.report(.stopped(resumeData: Data("rest".utf8)))
+        #expect(!download.isWaitingForWiFi)
+        download.allowExpensiveConnection()
+        download.resume()
+        #expect(!download.isWaitingForWiFi)
     }
 
     @Test func ignoresWhatDoesNotFitTheState() {
-        let download = ModelDownload(.small, to: folder, with: transfer)
+        let download = ModelDownload(small, to: folder, with: transfer)
         download.stop()
         download.resume()
         #expect(download.state == .notDownloaded)
@@ -206,13 +419,17 @@ struct ModelDownloadTests {
         download.discard()
         download.resume()
         #expect(download.state == .downloading(received: 0))
-        #expect(transfer.started == [.small])
+        #expect(transfer.started == [small])
         #expect(transfer.stopped == [])
+    }
+
+    private func check(of download: ModelDownload) async {
+        for await state in Observations({ download.state }) where state != .checking { return }
     }
 
     // Stopped after 1000 bytes.
     private func pausedDownload() -> ModelDownload {
-        let download = ModelDownload(.small, to: folder, with: transfer)
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
         download.start()
         transfer.report(.received(1000))
         download.stop()
@@ -220,9 +437,15 @@ struct ModelDownloadTests {
         return download
     }
 
-    private func fetchedFile() throws -> URL {
+    private func fetchedFile(_ contents: Data = Data(repeating: UInt8(ascii: "m"), count: 5000)) throws -> URL {
         let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        try Data("model".utf8).write(to: file)
+        try contents.write(to: file)
         return file
+    }
+
+    // With a file of 5000 "m", its SHA-256 from shasum.
+    private static func model(like model: TranslationModel) -> TranslationModel {
+        TranslationModel(
+            name: model.name, url: model.url, size: 5000, sha256: "287a37218b439c358f60e339ea02b94a30c3aded166421bb4774b31b25688d1b")
     }
 }
