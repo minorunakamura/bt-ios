@@ -1,8 +1,8 @@
 # Feature Map
 
-対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
+対象: 初回の紹介とモデルの取得の画面（偽の取得）、偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`、クローン直後からの README の手順、公開するファイルの中身。
 
-対象外: 本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
+対象外: 本物の取得（まだ無い）、本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
 
 変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜11 は端末ごとに行い、5、6、12、13 は端末によらず 1 回行う（12 の UI テストだけは OS ごと）。通しで実行するときの順番も SKILL.md にある。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
@@ -91,19 +91,60 @@ grep -c '\] start ' "$RUN/site-$OS.log"; grep -c '\] finish ' "$RUN/site-$OS.log
 - `site-translated` を、本文の最初の見出し（`3.6 Git Branching - Rebasing`）から読み、見出しと段落のどれも `［訳］` で始まる（箇条書きの項目は「• ［訳］…」になることがある）。1 つの段落は、リンクやコードの所で複数の行に分かれる（分かれ方は OS で違う）。段落でない `div` の文字（図の説明など）には付かない。本文より前のメニューや言語の一覧では、中に別の一覧を持つ項目と、英字のない項目には付かない。
 - `start` と `finish` が同じ数。画面に出ていない目次なども数えるので、見えている段落より多い。
 
-## 4. 引数なしの起動（モデルなし）
+## 4. 初回の紹介とモデルの取得
 
-モデルを置いていない状態で行う（10 より先）。
+引数なし。モデルも「紹介を見た」の記録も無い状態で行う（10 より先）。自分が入れたアプリで先に 4、10、UI テストのどれかを行っていたら、`$APP` をアンインストールして入れ直すと、この状態に戻る。`-resetModels YES` は、`-fakeDownload` を付けないと、置いてある本物のモデルを消すので、ここでは使わない。
 
 ```sh
 xcrun simctl launch --terminate-running-process "$UDID" $APP
-$DRIVE "$UDID" "$BUILD/drive" state "open example.com" "sleep 5" address state \
-    "page $PWD/$RUN/no-model-$OS.txt" translate "sleep 3" state "page $PWD/$RUN/no-model-tapped-$OS.txt" \
-    "screenshot $PWD/$RUN/no-model-$OS.png" | tee -a "$RUN/drive-$OS.txt"
-cmp "$RUN/no-model-$OS.txt" "$RUN/no-model-tapped-$OS.txt" && echo 変わらない
+$DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $PWD/$RUN/intro-1-$OS.txt" "screenshot $PWD/$RUN/intro-1-$OS.png" \
+    "press 次へ" "sleep 1" "screen $PWD/$RUN/intro-2-$OS.txt" "press 次へ" "sleep 1" "screen $PWD/$RUN/intro-3-$OS.txt" \
+    "press 次へ" "sleep 1" "screen $PWD/$RUN/download-$OS.txt" "screenshot $PWD/$RUN/download-$OS.png"
+xcrun simctl launch --terminate-running-process "$UDID" $APP
+$DRIVE "$UDID" "$BUILD/drive" "sleep 2" "screen $PWD/$RUN/download-again-$OS.txt"
+for page in 1 2 3; do echo "== $page"; cat "$RUN/intro-$page-$OS.txt"; echo; done
+grep -E '^(button|link)' "$RUN/download-$OS.txt"
+grep . App/License/plamo-community-license-ja.txt | sed 's/^/text /' | grep -vxFf "$RUN/download-$OS.txt" || echo 全文がある
+cmp "$RUN/download-$OS.txt" "$RUN/download-again-$OS.txt" && echo 紹介は出ない
+grep -l '翻訳 ' "$RUN"/intro-[123]-$OS.txt "$RUN"/download-$OS.txt || echo ブラウザは出ない
 ```
 
-期待: ページは開き、翻訳ボタンは 3 回とも `モデルなし disabled`。押しても `変わらない` が出る。スクリーンショットのボタンは、オフ（「文A」の印）と違う、×の付いた記憶装置の印。
+期待:
+
+- 紹介は「英語のページを、日本語で読む」「翻訳は端末の中で」「原文も確かめられる」の順で、どれにも `次へ` と `スキップ` がある。3 枚目の次が取得の画面。
+- 取得の画面の `button` は、`0.8B, 0.57GB, …` が `selected enabled`、`2B, 1.8GB, …` が `enabled`（`selected` が無い）、`ライセンスに同意して取得` が `disabled`（本物の取得はまだ無い）。`公式のページで読む` もある（iOS 26 では `button`、27 では `link` と出る）。
+- `全文がある`、`紹介は出ない`（起動し直すと、すぐ取得の画面）、`ブラウザは出ない` が出る。
+- スクリーンショットで、文字やボタンが重ならず、切れていない。
+
+iPad の Simulator でも、入れて 1 回だけ起動し（`-fakeDownload success -resetModels YES`）、「スキップ」の前と後のスクリーンショットで、中身が画面の中央に収まることを見る（OS はどちらか 1 つでよい）。準備と片付けは同じ。
+
+偽の取得。スキップして 0.8B を取得し、確認用の記事を訳し、起動し直す。そのあと消して、2B でも行う:
+
+```sh
+fake() { xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -fakeDownload success -fakeDownloadTime 8000 "$@"; }
+MODELS="$(xcrun simctl get_app_container "$UDID" $APP data)/Library/Application Support/FakeModels"
+for model in 0.8B 2B; do
+    fake -resetModels YES
+    $DRIVE "$UDID" "$BUILD/drive" "press スキップ" "press $model" "sleep 1" "screen $PWD/$RUN/fake-chosen-$model-$OS.txt" \
+        "press ライセンスに同意して取得" "sleep 1" "screen $PWD/$RUN/fake-progress-$model-$OS.txt" "screenshot $PWD/$RUN/fake-progress-$model-$OS.png" \
+        "sleep 2" "screen $PWD/$RUN/fake-later-$model-$OS.txt" \
+        "wait オフ 20" "sleep 3" state translate "wait 完了 60" "page $PWD/$RUN/fake-translated-$model-$OS.txt" "screenshot $PWD/$RUN/fake-translated-$model-$OS.png" | tee -a "$RUN/drive-$OS.txt"
+    fake
+    $DRIVE "$UDID" "$BUILD/drive" "sleep 3" state "screen $PWD/$RUN/fake-relaunched-$model-$OS.txt" | tee -a "$RUN/drive-$OS.txt"
+    echo "== $model"; ls "$MODELS"
+    grep '^button' "$RUN/fake-chosen-$model-$OS.txt"
+    for at in progress later relaunched; do echo "-- $at"; cat "$RUN/fake-$at-$model-$OS.txt"; echo; done
+    grep -c 'Gitの設計目標' "$RUN/fake-translated-$model-$OS.txt"
+done
+```
+
+期待（2 回とも）:
+
+- 選んだモデルだけが `selected` で、`ライセンスに同意して取得` は `enabled`。
+- `progress` と `later`: 選んだモデルの名前、取得済みの量と全体（0.8B は `573MB`、2B は `1807MB`）、`アプリを離れても取得は続きます。` がある。`later` のほうが量と `%` が大きい。`翻訳` のボタンと `ライセンスに同意して取得` は無い。
+- 終わるとブラウザに切り替わり、`state` は `オフ enabled`。訳したあとの `grep -c` は 1。
+- `ls` は、選んだモデルの `.gguf` 1 つだけ。
+- 起動し直したあとの `state` は `オフ enabled`。`relaunched` に紹介と取得の画面の文字が無い。
 
 ## 5. Release のビルドの中身
 
@@ -115,7 +156,7 @@ xcodebuild build -quiet -project BT.xcodeproj -scheme BT -configuration Release 
 for configuration in Release Debug; do
     echo "== $configuration"
     (cd "$BUILD/app/Build/Products/$configuration-iphonesimulator/BT.app" && find . -name 'check-article*' &&
-        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|lowPower|［訳］' .)
+        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|lowPower|FakeTransfer|fakeDownload|FakeModels|resetModels|［訳］' .)
 done | tee "$RUN/release-contents.txt"
 { git ls-files; find "$BUILD"/app/Build/Products/{Release,Debug}-iphonesimulator/BT.app -type f; } > "$BUILD/files.txt"
 wc -l < "$BUILD/files.txt"; grep -i '\.gguf$' "$BUILD/files.txt" || echo モデルは入っていない
@@ -340,7 +381,7 @@ cat "$RUN/real-first-$OS.txt"; echo; echo ==; cat "$RUN/real-again-$OS.txt"
 
 期待:
 
-- 最初の `state` は `オフ disabled`（ページが無い。`モデルなし` ではない）、ページを開くと `オフ enabled`。
+- 最初の `state` は `オフ disabled`（ブラウザが最初から出ていて、ページが無い）、ページを開くと `オフ enabled`。
 - `real-first` も `real-again` も、見出しと 6 段落がすべて日本語で、`link 池` のようなリンクが 1 つ残り、`翻訳できませんでした` が無い。言い回しは変わってよい。
 - 訳したあとは割り当て 1、読み込み 1。警告のあとは割り当て 0 で、`Footprint` が数百 MB 減る。警告のあとも訳文と `完了` は残る。もう一度訳したあとは割り当て 1、読み込み 2。
 
@@ -520,4 +561,4 @@ git log --all --name-only --format= | sort -u | grep -vxFf "$RUN/public-files.tx
 
 - 最初の数は 3（端末の UDID、個人のパス、チーム ID の形をどれも見つけられる）。
 - `今のファイル` にも `これまでのコミット` にも、UDID、個人のパス、チーム ID が無い。チーム ID と同じ形（大文字と数字の 10 文字）の普通の語は出てよい（いまは `BEGINSWITH` と `PARAGRAPHS`）。ほかの語が出たら、前後を読んで判断し、記録に書く。
-- `public-files.txt` と、過去にあって消したファイルのうち、文書は `README.md`、確認用の記事と出典（`App/Debug/check-article.*`）、この検証 Skill だけ。どれも開いて読み、設計の議論、実装計画、ライセンスの読み、審査の見込みが無い。
+- `public-files.txt` と、過去にあって消したファイルのうち、文書は `README.md`、確認用の記事と出典（`App/Debug/check-article.*`）、同梱するライセンスの本文と取得元（`App/License/plamo-community-license-ja.*`）、この検証 Skill だけ。どれも開いて読み、設計の議論、実装計画、ライセンスの読み、審査の見込みが無い。

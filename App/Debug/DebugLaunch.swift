@@ -26,10 +26,25 @@ enum DebugLaunch {
         UserDefaults.standard.object(forKey: "lowPower") == nil ? nil : UserDefaults.standard.bool(forKey: "lowPower")
     }
 
-    // nil: no engine is asked for, or there is no model to record with.
+    static var isDownloadFake: Bool { UserDefaults.standard.string(forKey: "fakeDownload") == "success" }
+
+    @MainActor static var transfer: FakeTransfer {
+        FakeTransfer(duration: .milliseconds(UserDefaults.standard.integer(forKey: "fakeDownloadTime")))
+    }
+
+    // Deletes the models in the folder this launch uses, and that the introduction was seen.
+    static func resetModels() {
+        guard UserDefaults.standard.bool(forKey: "resetModels") else { return }
+        while let model = installedModel() { try! FileManager.default.removeItem(at: model) }
+        UserDefaults.standard.removeObject(forKey: introductionSeenKey)
+    }
+
+    // nil: no engine is asked for, or there is no model to record with. The fake one needs a model only when the download
+    // is fake too.
     static func engine() -> EngineOwner? {
         switch UserDefaults.standard.string(forKey: "engine") {
         case "fake":
+            if isDownloadFake, installedModel() == nil { return nil }
             // Loaded again it is the same one, or its faults would start over.
             let fake = FakeEngine(
                 recorded: try! recordedTranslations(resource("jsonl")),

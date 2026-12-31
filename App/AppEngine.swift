@@ -1,18 +1,45 @@
 import BTEngine
 import Foundation
 
-// The app's one engine, decided when it launches. nil: there is no model.
-let appEngine: EngineOwner? = {
+// Holds the app's one engine: made when the app launches with a model, or when the first one is downloaded.
+@MainActor
+@Observable
+final class AppEngine {
+    static let shared = AppEngine()
+
+    // nil: there is no model yet.
+    private(set) var owner = makeOwner()
+
+    func modelDownloaded() {
+        owner = Self.makeOwner()
+    }
+
+    private static func makeOwner() -> EngineOwner? {
+        #if DEBUG
+        if let engine = DebugLaunch.engine() { return engine }
+        #endif
+        guard let model = installedModel() else { return nil }
+        return EngineOwner { try LlamaEngine(modelPath: model.path(percentEncoded: false)) }
+    }
+}
+
+// Where the models are in the app's data (README).
+let modelFolder: URL = {
     #if DEBUG
-    if let engine = DebugLaunch.engine() { return engine }
+    if DebugLaunch.isDownloadFake { return URL.applicationSupportDirectory.appending(path: "FakeModels") }
     #endif
-    guard let model = installedModel() else { return nil }
-    return EngineOwner { try LlamaEngine(modelPath: model.path(percentEncoded: false)) }
+    return URL.applicationSupportDirectory.appending(path: "Models")
 }()
 
-// The .gguf in the app's data (README).
 func installedModel() -> URL? {
-    let models = URL.applicationSupportDirectory.appending(path: "Models")
-    let files = try? FileManager.default.contentsOfDirectory(at: models, includingPropertiesForKeys: nil)
+    let files = try? FileManager.default.contentsOfDirectory(at: modelFolder, includingPropertiesForKeys: nil)
     return files?.first { $0.pathExtension == "gguf" }
 }
+
+// nil: nothing can be downloaded. shortcut: only debug builds have one, a fake, until the real transfer is made (#23).
+@MainActor let modelTransfer: (any ModelTransfer)? = {
+    #if DEBUG
+    if DebugLaunch.isDownloadFake { return DebugLaunch.transfer }
+    #endif
+    return nil
+}()
