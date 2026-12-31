@@ -23,6 +23,20 @@ private final class Loads: Sendable {
     }
 }
 
+// The app goes to the background while this one computes: that makes it fail, and cancels the paragraph.
+private struct BackgroundedEngine: TranslationEngine {
+    let contextSize = 4096
+
+    func tokenCount(_ prompt: [PromptPiece]) -> Int { 0 }
+
+    func complete(
+        prompt: [PromptPiece], temperature: Float, stop: [String], maxTokens: Int, onPartial: (@Sendable (String) -> Void)?
+    ) async throws -> Completion {
+        withUnsafeCurrentTask { $0?.cancel() }
+        throw EngineError(description: "llama_process failed")
+    }
+}
+
 @Test func failedParagraphIsTranslatedAgainAfterOneReload() async throws {
     let loads = Loads(FakeEngine(faults: [.init(.computation, times: 1)]))
     let owner = EngineOwner { loads.next() }
@@ -200,4 +214,15 @@ private final class Loads: Sendable {
     await #expect(throws: CancellationError.self) { try await cancelled.value }
     _ = try await running
     #expect(loads.count.withLock { $0 } == 1)
+}
+
+@Test func paragraphCancelledWhenComputingFailsDoesNotReload() async throws {
+    let count = Mutex(0)
+    let owner = EngineOwner {
+        count.withLock { $0 += 1 }
+        return BackgroundedEngine()
+    }
+    let cancelled = Task { try await owner.translate([.text("One.")]) }
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    #expect(count.withLock { $0 } == 1)
 }

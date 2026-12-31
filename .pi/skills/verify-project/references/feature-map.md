@@ -1,10 +1,10 @@
 # Feature Map
 
-対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
+対象: 偽のエンジンでのページ翻訳と、訳す順番、ページの変化への追従、訳している途中の文字の表示、計算の失敗とタグの不一致、熱と省電力の指定、背面と前面の往復（iOS 26 と 27 の Simulator）、本物のエンジンでの短いページの翻訳とメモリ警告での解放（同じ Simulator）、Release のビルドの中身、Mac での `bt-smoke`。
 
-対象外: 本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、熱、電池、実機での動き。
+対象外: 本物のエンジンでの長いページの翻訳と計算の失敗、訳の質、速度、メモリ、電池、本物の熱状態と省電力モードの変化、実機での動き。
 
-変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜10 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
+変数と準備、片付けは [SKILL.md](../SKILL.md) にある。1〜4 と 7〜11 は端末ごとに行う。証拠のファイル名には OS を付ける。`drive.sh` の出力（ボタンの状態、アドレス）は `$RUN/drive-$OS.txt` にも残す。
 
 ## 1. 確認用の記事の翻訳と復元
 
@@ -115,14 +115,14 @@ xcodebuild build -quiet -project BT.xcodeproj -scheme BT -configuration Release 
 for configuration in Release Debug; do
     echo "== $configuration"
     (cd "$BUILD/app/Build/Products/$configuration-iphonesimulator/BT.app" && find . -name 'check-article*' &&
-        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|［訳］' .)
+        LC_ALL=C grep -r -l -a -E 'FakeEngine|RecordingEngine|DebugLaunch|checkArticle|fakeDelay|fakeFail|fakeMismatch|lowPower|［訳］' .)
 done | tee "$RUN/release-contents.txt"
 { git ls-files; find "$BUILD"/app/Build/Products/{Release,Debug}-iphonesimulator/BT.app -type f; } > "$BUILD/files.txt"
 wc -l < "$BUILD/files.txt"; grep -i '\.gguf$' "$BUILD/files.txt" || echo モデルは入っていない
 du -sh "$BUILD"/app/Build/Products/{Release,Debug}-iphonesimulator/BT.app
 ```
 
-期待: `== Release` の下に何も出ない。`== Debug` の下には `check-article` の 3 つのファイルと `BT.debug.dylib` が出る。`モデルは入っていない` が出て、どちらの `BT.app` もモデル（573MB）よりずっと小さい。
+期待: `== Release` の下に何も出ない（`-thermal` は、本物の熱状態を読む API の名前に含まれるので探さない。読み取りは `DebugLaunch` にある）。`== Debug` の下には `check-article` の 3 つのファイルと `BT.debug.dylib` が出る。`モデルは入っていない` が出て、どちらの `BT.app` もモデル（573MB）よりずっと小さい。
 
 ## 6. bt-smoke（Mac、本物のモデル）
 
@@ -374,3 +374,75 @@ xcrun simctl terminate "$UDID" "$APP"
 rm -f "$LLAMA"
 if [ -e "$COPIED" ]; then rm -f "$MODELS/$(basename "$MODEL")" "$COPIED"; fi
 ```
+
+## 11. 熱、省電力、背面で訳す範囲が変わる
+
+熱「高い」と省電力。確認用の記事で、見えている段落と先の 2 画面分だけが訳され、スクロールすると先が訳される。1 回目は熱だけ、2 回目は省電力だけを指定する:
+
+```sh
+for name in thermal lowPower; do
+    case $name in
+        thermal) set -- -thermal serious ;;
+        lowPower) set -- -thermal nominal -lowPower YES ;;
+    esac
+    START=$(date '+%Y-%m-%d %H:%M:%S')
+    xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake "$@"
+    $DRIVE "$UDID" "$BUILD/drive" "wait オフ 20" translate "wait 見えている所だけ 10" "sleep 5" state \
+        "page $PWD/$RUN/$name-near-$OS.txt" "screenshot $PWD/$RUN/$name-near-$OS.png" "view $PWD/$RUN/$name-top-$OS.txt" \
+        scroll "sleep 5" state "page $PWD/$RUN/$name-scrolled-$OS.txt" | tee -a "$RUN/drive-$OS.txt"
+    xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+        --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/$name-$OS.log"
+    echo "== $name"
+    for event in start finish cancel; do echo "$event $(grep -c "\] $event " "$RUN/$name-$OS.log")"; done
+    grep '\] start ' "$RUN/$name-$OS.log" | sed -E 's/^[^ ]+ ([^ ]+) .*FakeEngine\] /\1 /'
+    diff "$RUN/$name-near-$OS.txt" "$RUN/$name-scrolled-$OS.txt" | grep -c '^>'
+done
+```
+
+期待（2 回とも）:
+
+- 2 回の `state` は `見えている所だけ enabled`。スクリーンショットのボタンは目の印で、翻訳中の回る印や完了のチェックと違う。
+- `near`: 記事の先頭から、見えている段落（`top`）と先の 2 画面分までが日本語で、その先は最後まで英語のまま。
+- ログの `start` は、スクロールの前に始まってから止まり、スクロールのあとに先の段落が始まる（間に 3 秒以上の空きがある）。`start` と `finish` は同じ数で 79 より少なく、`cancel` は 0。
+- `scrolled`: `near` より先の段落まで日本語になり（最後の `grep -c` が 1 以上）、記事の終わりのほうは英語のまま。
+
+非常に高い:
+
+```sh
+START=$(date '+%Y-%m-%d %H:%M:%S')
+xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -thermal critical
+$DRIVE "$UDID" "$BUILD/drive" "wait オフ 20" "page $PWD/$RUN/critical-original-$OS.txt" "screenshot $PWD/$RUN/critical-before-$OS.png" \
+    translate "wait 停止中 10" "sleep 5" state "page $PWD/$RUN/critical-$OS.txt" "screenshot $PWD/$RUN/critical-$OS.png" \
+    translate "wait オフ 10" "screenshot $PWD/$RUN/critical-off-$OS.png" | tee -a "$RUN/drive-$OS.txt"
+xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+    --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/critical-$OS.log"
+grep -cE '\] (load|start)' "$RUN/critical-$OS.log"
+cmp "$RUN/critical-original-$OS.txt" "$RUN/critical-$OS.txt" && echo 原文のまま
+```
+
+期待: `state` は `停止中 enabled`。`load` も `start` も 0 件（`grep -c` の終了コードは 1 になる）で、`原文のまま` が出る。`critical` のスクリーンショットで、ページの上に「本体が熱くなっているため、翻訳を止めています。」の帯があり、記事の見出しを覆っていない。`critical-before` と `critical-off` には帯が無い。
+
+未確認: 熱が下がったときの再開は、起動引数では作れないので、この手順では確かめない（訳す順番の単体テストの範囲）。
+
+背面と前面の往復。翻訳中にホーム画面へ出て 8 秒待ち、戻る:
+
+```sh
+START=$(date '+%Y-%m-%d %H:%M:%S')
+xcrun simctl launch --terminate-running-process "$UDID" $APP -checkArticle YES -engine fake -fakeDelay 20
+$DRIVE "$UDID" "$BUILD/drive" "wait オフ 20" translate "wait 翻訳中 5" "sleep 5" home "sleep 8" return state \
+    "wait 完了 300" "page $PWD/$RUN/background-$OS.txt" | tee "$RUN/background-drive-$OS.txt"
+xcrun simctl spawn "$UDID" log show --start "$START" --style compact \
+    --predicate 'subsystem == "io.github.minorunakamura.bt" AND category == "FakeEngine"' > "$RUN/background-$OS.log"
+grep -E '\] (start|finish|cancel) ' "$RUN/background-$OS.log" | sed -E 's/^[^ ]+ ([^ ]+) .*FakeEngine\] /\1 /' | grep -B 5 -A 5 cancel
+for event in load start finish cancel; do echo "$event $(grep -cE "\] $event( |\$)" "$RUN/background-$OS.log")"; done
+grep -cE '…$|翻訳できませんでした|［訳］' "$RUN/background-$OS.txt"
+```
+
+1 の `article-translated` があるときは、`cmp "$RUN/article-translated-$OS.txt" "$RUN/background-$OS.txt"` で同じ内容かも見る。無いときは `background` を読み、1 の期待と照らす。
+
+期待:
+
+- `home` の時刻（`drive.sh` が出す）から 1 秒ほどで `cancel` が 4 行あり、そのあと `return` の時刻まで `start` も `finish` も無い。
+- `return` のあと、取り消した 4 つの段落がもう一度 `start` になる。`state` は `翻訳中 enabled`。
+- 最後は `完了`。`load` は 1、`cancel` は 4、`start` は `finish` より 4 多い。
+- `background` は 1 の `article-translated` と同じ内容で、最後の `grep -c` は 0（途中の文字も失敗の印も残らない）。

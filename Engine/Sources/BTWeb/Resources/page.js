@@ -325,6 +325,12 @@ globalThis.btPage = (() => {
     if (!hadStyle && p.el.getAttribute("style") === "") p.el.removeAttribute("style");
   }
 
+  // The app stopped translating the paragraph and will start it again, with a preview: until then it can be read.
+  function pause(ofRun, id) {
+    const p = find(ofRun, id);
+    if (p) endPreview(p);
+  }
+
   // Ends a preview that no translation replaces.
   function dropPreview(p) {
     if (!p.preview) return;
@@ -396,5 +402,5 @@ globalThis.btPage = (() => {
     if (event.isTrusted) stop(run);
   });
 
-  return { start, preview, fail, apply, stop };
+  return { start, preview, pause, fail, apply, stop };
 })();

@@ -44,9 +44,9 @@ public actor EngineOwner {
     private func loaded() async throws -> any TranslationEngine {
         while loading == nil && users > 0 {
             await withCheckedContinuation { waiting.append($0) }
-            // A cancelled paragraph must not load the model again.
-            try Task.checkCancellation()
         }
+        // A cancelled paragraph must not load the model again.
+        try Task.checkCancellation()
         users += 1
         // A task of its own: others wait for it when the paragraph that started it is cancelled.
         let task = loading ?? Task { [load] in try await load() }

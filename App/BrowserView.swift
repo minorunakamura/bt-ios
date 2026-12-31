@@ -8,9 +8,19 @@ struct BrowserView: View {
     @State private var address = ""
     @State private var addressSelection: TextSelection?
     @FocusState private var editingAddress: Bool
+    @State private var thermalState = currentThermalState()
+    @State private var isLowPowerMode = currentLowPowerMode()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         VStack(spacing: 0) {
+            if translator.state == .translating, thermalState == .critical {
+                Label("本体が熱くなっているため、翻訳を止めています。", systemImage: "thermometer.high")
+                    .font(.footnote)
+                    .padding(8)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+            }
             WebView(translator.page)
             HStack(spacing: 12) {
                 TextField("URL を入力", text: $address, selection: $addressSelection)
@@ -22,7 +32,7 @@ struct BrowserView: View {
                     .focused($editingAddress)
                     .onSubmit { if let url = pageURL(address) { translator.page.load(url) } }
                     .accessibilityLabel("アドレス")
-                TranslateButton(state: appEngine == nil ? nil : translator.state) {
+                TranslateButton(state: appEngine == nil ? nil : translator.state, policy: policy(isInBackground: false)) {
                     if translator.state == .off, let appEngine { translator.turnOn(with: appEngine) } else { translator.turnOff() }
                 }
                 .disabled(appEngine == nil || translator.page.url == nil)
@@ -38,6 +48,18 @@ struct BrowserView: View {
                 showAddress()
             }
         }
+        .onChange(of: policy(isInBackground: scenePhase == .background), initial: true) { translator.policy = $1 }
+        // Not onReceive: these two can be posted on any thread.
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: ProcessInfo.thermalStateDidChangeNotification).map({ _ in }) {
+                thermalState = currentThermalState()
+            }
+        }
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: .NSProcessInfoPowerStateDidChange).map({ _ in }) {
+                isLowPowerMode = currentLowPowerMode()
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             Task { await appEngine?.release() }
         }
@@ -46,6 +68,10 @@ struct BrowserView: View {
             if let article = DebugLaunch.article { translator.page.load(html: article.html, baseURL: article.url) }
         }
         #endif
+    }
+
+    private func policy(isInBackground: Bool) -> TranslationPolicy {
+        TranslationPolicy(thermalState: thermalState, isLowPowerMode: isLowPowerMode, isInBackground: isInBackground)
     }
 
     private func showAddress() { address = translator.page.url?.absoluteString ?? "" }
@@ -62,6 +88,8 @@ private func pageURL(_ text: String) -> URL? {
 private struct TranslateButton: View {
     // nil: there is no model.
     let state: PageTranslator.State?
+    // As the device's heat and low power mode have it: the app switcher shows the button too.
+    let policy: TranslationPolicy
     let action: () -> Void
 
     var body: some View {
@@ -69,7 +97,12 @@ private struct TranslateButton: View {
             switch state {
             case nil: Image(systemName: "externaldrive.badge.xmark")
             case .off: Image(systemName: "translate")
-            case .translating: ProgressView()
+            case .translating:
+                switch policy {
+                case .wholePage: ProgressView()
+                case .nearView: Image(systemName: "eye")
+                case .nothing: Image(systemName: "pause.circle")
+                }
             case .done: Image(systemName: "checkmark.circle.fill")
             }
         }
@@ -82,7 +115,12 @@ private struct TranslateButton: View {
         switch state {
         case nil: "モデルなし"
         case .off: "オフ"
-        case .translating: "翻訳中"
+        case .translating:
+            switch policy {
+            case .wholePage: "翻訳中"
+            case .nearView: "見えている所だけ"
+            case .nothing: "停止中"
+            }
         case .done: "完了"
         }
     }
