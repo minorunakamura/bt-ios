@@ -2,6 +2,7 @@ import BTEngine
 import Foundation
 
 // Holds the app's one engine: made when the app launches with a model, or when the first one is downloaded.
+// Holds that download too: it goes on without a view.
 @MainActor
 @Observable
 final class AppEngine {
@@ -9,6 +10,22 @@ final class AppEngine {
 
     // nil: there is no model yet.
     private(set) var owner = makeOwner()
+
+    // nil: none was started.
+    var download: ModelDownload?
+    // Whether `download` has what an earlier launch started. Until then another one must not start.
+    private(set) var hasLookedForDownload = false
+
+    func lookForDownload() async {
+        if let transfer = modelTransfer as? BackgroundTransfer {
+            #if DEBUG
+            if DebugLaunch.resetsModels { await transfer.discardAll() }
+            #endif
+            await transfer.look()
+        }
+        download = startedDownloads().first
+        hasLookedForDownload = true
+    }
 
     func modelDownloaded() {
         owner = Self.makeOwner()
@@ -36,22 +53,19 @@ func installedModel() -> URL? {
     return files?.first { $0.pathExtension == "gguf" }
 }
 
-// nil: nothing can be downloaded. shortcut: only debug builds have one, a fake, until the real transfer is made (#23).
-@MainActor let modelTransfer: (any ModelTransfer)? = {
+@MainActor let modelTransfer: any ModelTransfer = {
     #if DEBUG
     if DebugLaunch.isDownloadFake { return DebugLaunch.transfer }
     #endif
-    return nil
+    return BackgroundTransfer.shared
 }()
 
-// The downloads that were stopped, in this launch or an earlier one, and can be resumed.
-@MainActor func pausedDownloads() -> [ModelDownload] {
-    [.small, .large].compactMap(modelDownload).filter { $0.state != .notDownloaded }
+// The downloads an earlier launch started: they still run, or can be resumed.
+@MainActor func startedDownloads() -> [ModelDownload] {
+    [.small, .large].map(modelDownload).filter { $0.state != .notDownloaded }
 }
 
-// nil: nothing can be downloaded.
-@MainActor func modelDownload(_ model: TranslationModel) -> ModelDownload? {
-    guard let modelTransfer else { return nil }
+@MainActor func modelDownload(_ model: TranslationModel) -> ModelDownload {
     var model = model
     #if DEBUG
     if DebugLaunch.isDownloadFake { model = FakeTransfer.model(like: model) }

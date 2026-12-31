@@ -11,6 +11,9 @@ private final class ManualTransfer: ModelTransfer {
     // Whether each start may use an expensive connection.
     var allowsExpensive: [Bool] = []
     var stopped: [TranslationModel] = []
+    // What an earlier launch left, by the model's name.
+    var earlier: [String: EarlierTransfer] = [:]
+    var discarded: [Data] = []
     var report: (@MainActor (TransferEvent) -> Void)!
 
     func start(
@@ -24,6 +27,14 @@ private final class ManualTransfer: ModelTransfer {
     }
 
     func stop(_ model: TranslationModel) { stopped.append(model) }
+
+    func reconnect(_ model: TranslationModel, report: @escaping @MainActor (TransferEvent) -> Void) -> EarlierTransfer? {
+        guard let transfer = earlier.removeValue(forKey: model.name) else { return nil }
+        self.report = report
+        return transfer
+    }
+
+    func discard(_ resumeData: Data) { discarded.append(resumeData) }
 }
 
 // What the device says of itself, as the test sets it.
@@ -87,6 +98,7 @@ struct ModelDownloadTests {
         #expect(download.state == .downloaded)
         #expect(try Data(contentsOf: folder.appending(path: "plamo-3-translate-0.8b-Q4_K_M.gguf")).count == 5000)
         #expect(!FileManager.default.fileExists(atPath: fetched.path))
+        #expect(try folder.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
     @Test func fileThatCannotBePutInTheFolderCanBeDownloadedAgain() async throws {
@@ -145,6 +157,7 @@ struct ModelDownloadTests {
         let download = pausedDownload()
         download.discard()
         #expect(download.state == .notDownloaded)
+        #expect(transfer.discarded == [Data("rest".utf8)])
         #expect(ModelDownload(small, to: folder, with: transfer).state == .notDownloaded)
         download.start()
         #expect(download.state == .downloading(received: 0))
@@ -408,6 +421,101 @@ struct ModelDownloadTests {
         download.allowExpensiveConnection()
         download.resume()
         #expect(!download.isWaitingForWiFi)
+    }
+
+    @Test func runningTransferOfAnEarlierLaunchIsTakenOver() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        transfer.earlier["0.8B"] = EarlierTransfer(received: 2000, allowsExpensive: false, last: nil)
+        let download = ModelDownload(small, to: folder, with: transfer)
+        #expect(download.state == .downloading(received: 2000))
+        #expect(ModelDownload(large, to: folder, with: transfer).state == .notDownloaded)
+        download.start()
+        #expect(transfer.started == [])
+        transfer.report(.received(2500))
+        #expect(download.state == .downloading(received: 2500))
+        transfer.report(.finished(try fetchedFile()))
+        await check(of: download)
+        #expect(download.state == .downloaded)
+    }
+
+    @Test(arguments: [false, true]) func transferThatIsTakenOverKeepsWhatWasAllowed(allowsExpensive: Bool) {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        device.isExpensive = true
+        transfer.earlier["0.8B"] = EarlierTransfer(received: 2000, allowsExpensive: allowsExpensive, last: nil)
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
+        #expect(download.isWaitingForWiFi == !allowsExpensive)
+        download.stop()
+        #expect(transfer.stopped == [small])
+        transfer.report(.stopped(resumeData: Data("rest".utf8)))
+        #expect(download.resume() == (allowsExpensive ? nil : .expensiveConnection))
+    }
+
+    // A resumed transfer that still runs leaves the file it was resumed from.
+    @Test func runningTransferComesBeforeTheStoppedDownload() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = pausedDownload()
+        transfer.earlier["0.8B"] = EarlierTransfer(received: 2000, allowsExpensive: false, last: nil)
+        let download = ModelDownload(small, to: folder, with: transfer)
+        #expect(download.state == .downloading(received: 2000))
+        // It can still be rejected, and is fetched from the beginning then.
+        transfer.report(.rejected(status: 503))
+        #expect(download.state == .downloading(received: 0))
+        #expect(transfer.resumeData == [nil, nil])
+    }
+
+    // As while it waits for Wi-Fi.
+    @Test func resumedTransferWithoutAnAnswerKeepsWhatHadCome() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = pausedDownload()
+        transfer.earlier["0.8B"] = EarlierTransfer(received: 0, allowsExpensive: false, last: nil)
+        let download = ModelDownload(small, to: folder, with: transfer)
+        #expect(download.state == .downloading(received: 1000))
+        transfer.report(.stopped(resumeData: Data("rest".utf8)))
+        #expect(download.state == .paused(received: 1000))
+    }
+
+    @Test func resumedTransferRejectedWithoutTheAppStartsFromTheBeginning() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = pausedDownload()
+        transfer.earlier["0.8B"] = EarlierTransfer(received: 0, allowsExpensive: false, last: .rejected(status: 403))
+        let download = ModelDownload(small, to: folder, with: transfer)
+        #expect(download.state == .downloading(received: 0))
+        #expect(transfer.resumeData == [nil, nil])
+    }
+
+    @Test func wholeFileOfAnEarlierLaunchIsChecked() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetched = try fetchedFile()
+        transfer.earlier["0.8B"] = EarlierTransfer(received: 5000, allowsExpensive: false, last: .finished(fetched))
+        let download = ModelDownload(small, to: folder, with: transfer)
+        #expect(download.state == .checking)
+        await check(of: download)
+        #expect(download.state == .downloaded)
+        #expect(!FileManager.default.fileExists(atPath: fetched.path))
+        #expect(transfer.started == [])
+    }
+
+    // As when the user ends the app in the app switcher.
+    @Test(arguments: [("rest", 2000), (nil, 0)] as [(String?, Int64)])
+    func transferThatStoppedWithoutTheAppIsPaused(rest: String?, received: Int64) {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let resumeData = rest.map { Data($0.utf8) }
+        transfer.earlier["0.8B"] = EarlierTransfer(received: 2000, allowsExpensive: true, last: .stopped(resumeData: resumeData))
+        let download = ModelDownload(small, to: folder, with: transfer, on: device)
+        #expect(download.state == .paused(received: received))
+        device.isExpensive = true
+        #expect(download.resume() == nil)
+        #expect(transfer.resumeData == [resumeData])
+        #expect(transfer.allowsExpensive == [true])
+    }
+
+    @Test func transferThatFailedWithoutTheAppShowsWhy() {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        transfer.earlier["0.8B"] = EarlierTransfer(
+            received: 2000, allowsExpensive: false, last: .failed(URLError(.networkConnectionLost), resumeData: Data("rest".utf8)))
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .failed(.connection, received: 2000))
+        // The next launch can go on.
+        #expect(ModelDownload(small, to: folder, with: transfer).state == .paused(received: 2000))
     }
 
     @Test func ignoresWhatDoesNotFitTheState() {

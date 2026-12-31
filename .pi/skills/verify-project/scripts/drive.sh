@@ -12,6 +12,7 @@
 #   press <label>        tap the first button of the app's own screen whose label starts with <label>, scrolling to it if needed
 #   home                 go to the home screen; prints the time
 #   return               bring the app back to the front; prints the time
+#   quit                 end the app in the app switcher, as a user does; no step for the app can follow
 #   sleep <s>
 #   page <file>          write the web view's texts and links as VoiceOver sees them, one per line
 #   view <file>          the same, only for what is on the screen; prints the time
