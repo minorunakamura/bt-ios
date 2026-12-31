@@ -422,6 +422,97 @@ final class TranslationTests: XCTestCase {
         XCTAssertEqual(marks.count, 0)
     }
 
+    func testTranslatesOnlyNearTheViewWhileTheDeviceIsHot() throws {
+        let page = try serve(tallPage)
+        launch(fakeDelay: 0, "-thermal", "serious")
+        open(page, showing: "Paragraph 10.")
+        button.tap()
+        waitForButton("見えている所だけ", timeout: 10)
+        // 4 paragraphs are in view and 8 in the next 2 screens.
+        XCTAssertTrue(app.webViews.staticTexts["［訳］Paragraph 21."].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(try text(), (10..<50).map { ($0 < 22 ? "［訳］" : "") + "Paragraph\($0)." }.joined())
+        XCTAssertEqual(button.value as? String, "見えている所だけ")
+
+        app.webViews.firstMatch.swipeUp()
+        XCTAssertTrue(app.webViews.staticTexts["［訳］Paragraph 22."].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.staticTexts["Paragraph 49."].exists)
+        XCTAssertEqual(button.value as? String, "見えている所だけ")
+    }
+
+    func testTranslatesOnlyNearTheViewInLowPowerMode() throws {
+        let page = try serve(tallPage)
+        launch(fakeDelay: 0, "-thermal", "nominal", "-lowPower", "YES")
+        open(page, showing: "Paragraph 10.")
+        button.tap()
+        waitForButton("見えている所だけ", timeout: 10)
+        XCTAssertTrue(app.webViews.staticTexts["［訳］Paragraph 21."].waitForExistence(timeout: 10))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertTrue(app.webViews.staticTexts["Paragraph 49."].exists)
+    }
+
+    func testTranslatesNothingWhileTheDeviceIsTooHot() throws {
+        launch(fakeDelay: 0, "-thermal", "critical")
+        let reason = app.staticTexts["本体が熱くなっているため、翻訳を止めています。"]
+        XCTAssertFalse(reason.exists)
+        let original = try pageContent()
+        button.tap()
+        waitForButton("停止中", timeout: 10)
+        XCTAssertTrue(reason.waitForExistence(timeout: 5))
+        Thread.sleep(forTimeInterval: 2)
+        XCTAssertEqual(try pageContent().text, original.text)
+        XCTAssertLessThanOrEqual(reason.frame.maxY, app.webViews.firstMatch.frame.minY)
+
+        button.tap()
+        waitForButton("オフ", timeout: 10)
+        XCTAssertFalse(reason.exists)
+    }
+
+    func testTranslatesTheWholeArticleAfterATimeInTheBackground() throws {
+        launch(fakeDelay: 10)
+        button.tap()
+        waitForButton("翻訳中", timeout: 10)
+        Thread.sleep(forTimeInterval: 5)
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 3)
+        app.activate()
+        XCTAssertEqual(button.value as? String, "翻訳中")
+        waitForButton("完了", timeout: 120)
+        let translated = try pageContent()
+        XCTAssertEqual(try recording().filter { appears($0.translation, in: translated) }.count, 79)
+        XCTAssertEqual(marks.count, 0)
+    }
+
+    func testPutsAPreviewedParagraphBackInTheBackgroundAndPreviewsItAgain() throws {
+        // The page writes down each kind of text its paragraph gets.
+        let page = try serve("""
+            <p>Some text that takes a while.</p><pre>Log:</pre>
+            <script>
+            const p = document.querySelector("p"), log = document.querySelector("pre").firstChild
+            new MutationObserver(() => {
+              const text = p.textContent
+              const now = text.endsWith("…") ? " preview" : text.startsWith("［訳］") ? " translation" : " original"
+              if (!log.data.endsWith(now)) log.data += now
+            }).observe(p, { childList: true, characterData: true, subtree: true })
+            </script>
+            """)
+        launch(fakeDelay: 200)
+        open(page, showing: "Log:")
+        button.tap()
+        XCTAssertTrue(app.webViews.staticTexts["Log: preview"].waitForExistence(timeout: 5))
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 2)
+        app.activate()
+        waitForButton("完了", timeout: 30)
+        XCTAssertTrue(app.webViews.staticTexts["Log: preview original preview translation"].waitForExistence(timeout: 5))
+    }
+
+    // 40 paragraphs, 4 in a screen (the gaps keep the next ones off its edges). dvh: vh counts what is under the status bar.
+    private let tallPage = """
+        <meta name="viewport" content="width=device-width"><style>body { margin: 0 } p { height: 24dvh; margin: 0 0 2dvh }</style>
+        \((10..<50).map { "<p>Paragraph \($0).</p>" }.joined())
+        """
+
     // The marks of the paragraphs that failed.
     private var marks: XCUIElementQuery {
         app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS '翻訳できませんでした'"))

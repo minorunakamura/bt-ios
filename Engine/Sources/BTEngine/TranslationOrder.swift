@@ -23,13 +23,15 @@ public struct TranslationOrder: Sendable {
         public let context: PageContext
     }
 
+    public var policy: TranslationPolicy
     private var page: Page
     private var nodes: [Int: [InlineNode]] = [:]
     // Paragraph ids.
     private var waiting: Set<Int> = []
     private var running: Set<Int> = []
 
-    public init(_ page: Page) {
+    public init(_ page: Page, policy: TranslationPolicy = .wholePage) {
+        self.policy = policy
         self.page = page
         update(page)
     }
@@ -57,10 +59,17 @@ public struct TranslationOrder: Sendable {
         running.remove(id)
     }
 
+    // The paragraph was stopped: it starts again when the policy allows it.
+    public mutating func putBack(_ id: Int) {
+        if running.remove(id) != nil { waiting.insert(id) }
+    }
+
     // The paragraphs to start now: at most 4 are translated at once. Those in view go first, then those in the
-    // look-ahead range, then the rest, each in page order.
+    // look-ahead range, then the rest, each in page order. The policy may allow fewer.
     public mutating func next() -> [Start] {
-        let indices = page.paragraphs.indices.filter { waiting.contains(page.paragraphs[$0].id) }
+        if policy == .nothing { return [] }
+        let lastRank = policy == .nearView ? 1 : 2
+        let indices = page.paragraphs.indices.filter { waiting.contains(page.paragraphs[$0].id) && rank($0) <= lastRank }
         let starting = indices.sorted { (rank($0), $0) < (rank($1), $1) }.prefix(4 - running.count)
         let ids = starting.map { page.paragraphs[$0].id }
         waiting.subtract(ids)

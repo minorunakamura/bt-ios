@@ -127,3 +127,40 @@ private func page(_ ids: [Int], new: Set<Int> = [], visible: Set<Int> = []) -> T
     #expect(starting.map(\.id) == [2])
     #expect(starting.first?.context.previous == "Paragraph 1.")
 }
+
+@Test func nearTheViewOnlyWhatIsInViewOrAheadStarts() {
+    var order = TranslationOrder(page(9, visible: [2, 3], ahead: [2, 3, 4]), policy: .nearView)
+    #expect(order.next().map(\.id) == [2, 3, 4])
+    [2, 3, 4].forEach { order.finish($0) }
+    #expect(order.next().isEmpty)
+    #expect(!order.isDone)
+    // Scrolling brings others near.
+    order.update(page(Array(0..<9), visible: [6]))
+    #expect(order.next().map(\.id) == [6])
+}
+
+@Test func theRestStartsWhenTheWholePageIsAllowedAgain() {
+    var order = TranslationOrder(page(9, visible: [2], ahead: [2, 3]))
+    #expect(order.next().map(\.id) == [2, 3, 0, 1])
+    order.policy = .nearView
+    // 0 and 1 are not near the view, and still finish.
+    (0..<4).forEach { order.finish($0) }
+    #expect(order.next().isEmpty)
+    order.policy = .wholePage
+    #expect(order.next().map(\.id) == [4, 5, 6, 7])
+}
+
+@Test func nothingStartsWhileStoppedAndWhatWasPutBackStartsAfterwards() {
+    var order = TranslationOrder(page(7, visible: [2]))
+    #expect(order.next().map(\.id) == [2, 0, 1, 3])
+    order.policy = .nothing
+    // The translation of 1 has come already: it is not put back.
+    [0, 2, 3].forEach { order.putBack($0) }
+    #expect(order.next().isEmpty)
+    #expect(!order.isDone)
+    order.policy = .wholePage
+    // 1 is still running: 4 at once with it.
+    #expect(order.next().map(\.id) == [2, 0, 3])
+    order.finish(1)
+    #expect(order.next().map(\.id) == [4])
+}

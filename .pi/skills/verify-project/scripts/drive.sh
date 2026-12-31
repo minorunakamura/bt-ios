@@ -4,11 +4,13 @@
 # Steps, in order:
 #   translate            tap the translate button
 #   state                print the translate button's value and whether it is enabled
-#   wait <value> <s>     wait until the button's value is オフ, 翻訳中 or 完了; fails after <s> seconds
+#   wait <value> <s>     wait until the button's value is this (オフ, 翻訳中, 見えている所だけ, 停止中, 完了); fails after <s> seconds
 #   open <text>          type into the address field and press return
 #   address              print what the address field shows
 #   scroll               swipe up once in the web view
 #   tap <label>          tap a button of the page
+#   home                 go to the home screen; prints the time
+#   return               bring the app back to the front; prints the time
 #   sleep <s>
 #   page <file>          write the web view's texts and links as VoiceOver sees them, one per line
 #   view <file>          the same, only for what is on the screen; prints the time

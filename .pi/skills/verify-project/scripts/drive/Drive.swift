@@ -7,6 +7,9 @@ final class Drive: XCTestCase {
         let app = XCUIApplication(bundleIdentifier: "io.github.minorunakamura.bt")
         XCTAssertEqual(app.state, .runningForeground, "launch the app first")
         let button = app.buttons["翻訳"]
+        func printTime(_ step: String) {
+            print("DRIVE \(step) \(Date.now.ISO8601Format(.iso8601(timeZone: .current, includingFractionalSeconds: true)))")
+        }
         for step in try XCTUnwrap(ProcessInfo.processInfo.environment["DRIVE_STEPS"]).split(separator: "\n") {
             let parts = step.split(separator: " ", maxSplits: 1).map(String.init)
             let argument = parts.count > 1 ? parts[1] : ""
@@ -28,10 +31,16 @@ final class Drive: XCTestCase {
                 app.webViews.firstMatch.swipeUp()
             case "tap":
                 app.webViews.buttons[argument].tap()
+            case "home":
+                XCUIDevice.shared.press(.home)
+                printTime("home")
+            case "return":
+                printTime("return")
+                app.activate()
             case "sleep":
                 Thread.sleep(forTimeInterval: TimeInterval(argument)!)
             case "page", "view":
-                if parts[0] == "view" { print("DRIVE view \(Date.now.ISO8601Format(.iso8601(timeZone: .current, includingFractionalSeconds: true)))") }
+                if parts[0] == "view" { printTime("view") }
                 let web = try app.webViews.firstMatch.snapshot()
                 var lines: [String] = []
                 func walk(_ element: any XCUIElementSnapshot, inLink: Bool) {

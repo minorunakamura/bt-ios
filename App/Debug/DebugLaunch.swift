@@ -10,6 +10,22 @@ enum DebugLaunch {
         return (resource("html"), URL(string: "https://en.wikipedia.org/wiki/Git")!)
     }
 
+    // nil: the real one.
+    static var thermalState: ProcessInfo.ThermalState? {
+        switch UserDefaults.standard.string(forKey: "thermal") {
+        case "nominal": .nominal
+        case "fair": .fair
+        case "serious": .serious
+        case "critical": .critical
+        default: nil
+        }
+    }
+
+    // nil: the real one.
+    static var isLowPowerMode: Bool? {
+        UserDefaults.standard.object(forKey: "lowPower") == nil ? nil : UserDefaults.standard.bool(forKey: "lowPower")
+    }
+
     // nil: no engine is asked for, or there is no model to record with.
     static func engine() -> EngineOwner? {
         switch UserDefaults.standard.string(forKey: "engine") {

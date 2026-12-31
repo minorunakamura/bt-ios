@@ -18,11 +18,20 @@ public final class PageTranslator {
 
     public let page: WebPage
     public private(set) var state = State.off
+    // Which paragraphs may be translated now. With .nothing, those being translated are stopped, and start again later.
+    @ObservationIgnored public var policy = TranslationPolicy.wholePage {
+        didSet {
+            order?.policy = policy
+            if policy == .nothing { stopRunning() }
+            startNext()
+        }
+    }
     // Counts the times translation was turned on or off: an answer for an older number is late and is dropped.
     @ObservationIgnored private var run = 0
     @ObservationIgnored private var order: TranslationOrder?
     @ObservationIgnored private var engine: EngineOwner?
-    // The paragraphs being translated, by id.
+    // The paragraphs the engine is translating, by id. One whose translation has come is not here any more: it only waits
+    // for the page to show it, and nothing stops that.
     @ObservationIgnored private var tasks: [Int: Task<Void, Never>] = [:]
 
     public init() {
@@ -72,7 +81,7 @@ public final class PageTranslator {
             let page = try? JSONDecoder().decode(TranslationOrder.Page.self, from: Data(json.utf8))
         else { return turnOff() }
         for id in order?.update(page) ?? [] { tasks.removeValue(forKey: id)?.cancel() }
-        order = order ?? TranslationOrder(page)
+        order = order ?? TranslationOrder(page, policy: policy)
         startNext()
     }
 
@@ -92,8 +101,20 @@ public final class PageTranslator {
         state = .off
     }
 
+    private func stopRunning() {
+        for (id, task) in tasks {
+            task.cancel()
+            order?.putBack(id)
+            Task { [run] in
+                _ = try? await page.callJavaScript(
+                    "btPage.pause(run, id)", arguments: ["run": run, "id": id], contentWorld: Self.world)
+            }
+        }
+        tasks = [:]
+    }
+
     private func startNext() {
-        guard let engine else { return }
+        guard let engine, order != nil else { return }
         for paragraph in order?.next() ?? [] {
             tasks[paragraph.id] = Task { [run] in
                 // Only the newest text waits for its turn: the page gets one every 0.15 seconds at most.
@@ -106,10 +127,16 @@ public final class PageTranslator {
                         try? await Task.sleep(for: .milliseconds(150))
                     }
                 }
-                let translation = try? await engine.translate(
-                    paragraph.nodes, context: paragraph.context, preview: { newest.yield($0) })
+                let translation = await withTaskCancellationHandler {
+                    try? await engine.translate(paragraph.nodes, context: paragraph.context, preview: { newest.yield($0) })
+                } onCancel: {
+                    // At once: a preview after btPage.pause would stay.
+                    showing.cancel()
+                }
                 showing.cancel()
+                // Cancelled: tasks may hold a newer one for the same paragraph.
                 guard run == self.run, !Task.isCancelled else { return }
+                tasks[paragraph.id] = nil
                 if let translation, let nodes = try? JSONEncoder().encode(translation.nodes) {
                     _ = try? await page.callJavaScript(
                         "btPage.apply(run, id, nodes)",
@@ -120,8 +147,7 @@ public final class PageTranslator {
                     _ = try? await page.callJavaScript(
                         "btPage.fail(run, id)", arguments: ["run": run, "id": paragraph.id], contentWorld: Self.world)
                 }
-                guard run == self.run, !Task.isCancelled else { return }
-                tasks[paragraph.id] = nil
+                guard run == self.run else { return }
                 order?.finish(paragraph.id)
                 startNext()
             }
